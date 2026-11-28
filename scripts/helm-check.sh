@@ -36,6 +36,11 @@ step "occitan with the Farga write-token minter + Gardian admin secrets + authen
 check_chart deploy/charts/occitan \
   --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true --set authentik.enabled=true
 
+step "occitan with the Gardian OpenBao token store enabled (scoped token + renewal CronJob)"
+check_chart deploy/charts/occitan --set gardian.tokenStore.enabled=true
+check_chart deploy/charts/occitan --set gardian.tokenStore.enabled=true --set gardian.adminSecrets.enabled=true \
+  --set fargaWriteToken.enabled=true --set authentik.enabled=true
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)
@@ -48,6 +53,9 @@ elif ! grep -q "requires gardian.adminSecrets.enabled" <<<"$out"; then
 else
   echo "ok: guard fired as expected"
 fi
+
+step "setup-gardian-token-store.sh (stubbed kubectl/bao, offline)"
+if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-token-store test" >&2; fail=1; fi
 
 if [ "$fail" -ne 0 ]; then echo; echo "helm-check: FAILED" >&2; exit 1; fi
 echo; echo "helm-check: all good"
