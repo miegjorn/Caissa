@@ -5,10 +5,11 @@
 # What it does (root token is read from the `openbao` Secret, like seed-secret.sh; no token ever goes
 # on a command line, only on stdin):
 #   1. writes two policies from deploy/openbao/policies/*.hcl.tmpl:
-#        gardian-token-store  create/read/update/delete under <mount>/*/<prefix>/* (the token store)
+#        gardian-token-store  create/read/update on <mount>/data/<prefix>/*, read/list/delete on the metadata path
+#                             (the token store; NO delete on the data path, Gardian#35)
 #        gardian-read         read/list under <mount>/*/<org>/*                      (secrets Gardian resolves)
 #   2. creates an ORPHAN, PERIODIC token with exactly those policies (+ `default`, which allows renew-self)
-#   3. proves it works and is scoped: store write/read/hard-delete OK; reading sys/policy is denied
+#   3. proves it works and is scoped: store write/read/hard-delete OK; sys/policy and data-path delete are denied
 #   4. applies the Secret gardian-bao-token in occitan-system
 #
 # Re-running creates a NEW token and updates the Secret (rotation). It prints the new token's accessor so
@@ -18,20 +19,24 @@
 #   scripts/setup-gardian-token-store.sh [--dry-run] [--restart] [--mount secret] [--org occitan]
 #                                        [--prefix _gardian/tokens] [--period 768h] [--ns occitan-system]
 #   --dry-run   print the plan and the rendered policies; touch nothing
+#   --policies-only  only (re)write the two policies, then stop: no new token, no Secret, no restart. Use it to apply
+#               a corrected policy to a cluster that already ran this script; policies are by name, so the existing
+#               token picks the change up immediately.
 #   --restart   restart deploy/gardian afterwards (it reads the Secret at start)
 # Runbook: docs/runbooks/gardian-token-store.md
 set -euo pipefail
 
 MOUNT=secret; ORG=occitan; PREFIX=_gardian/tokens; PERIOD=768h; OB_NS=occitan-system
-DRY=0; RESTART=0
+DRY=0; RESTART=0; POLICIES_ONLY=0
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 POL_DIR="$HERE/deploy/openbao/policies"
 
-usage() { sed -n '2,23p' "$0"; }
+usage() { sed -n '2,28p' "$0"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
     --restart) RESTART=1; shift ;;
+    --policies-only) POLICIES_ONLY=1; shift ;;
     --mount)   MOUNT="$2"; shift 2 ;;
     --org)     ORG="$2"; shift 2 ;;
     --prefix)  PREFIX="$2"; shift 2 ;;
@@ -75,6 +80,10 @@ echo "== writing policies"
 { printf '%s\n' "$ROOT_TOKEN"; printf '%s\n' "$STORE_POLICY"; } | bao_as 'bao policy write gardian-token-store -' >/dev/null
 { printf '%s\n' "$ROOT_TOKEN"; printf '%s\n' "$READ_POLICY"; }  | bao_as 'bao policy write gardian-read -' >/dev/null
 echo "   ok: gardian-token-store, gardian-read"
+if [[ "$POLICIES_ONLY" -eq 1 ]]; then
+  echo "== done (--policies-only): the existing token uses the updated policies immediately; no token, Secret or restart changed."
+  exit 0
+fi
 
 echo "== creating the scoped token (orphan, periodic $PERIOD)"
 NEW_JSON="$(printf '%s\n' "$ROOT_TOKEN" | bao_as \
@@ -87,10 +96,19 @@ unset NEW_JSON
 echo "== self-check with the NEW token"
 # Raw KV v2 API paths (not `bao kv`, whose mount-version pre-flight needs extra sys/ access).
 PROBE="$PREFIX/by-id/_setup-check-$$"
+# The probe is written and read through the data path, a data-path delete is attempted and MUST be refused
+# (the store only hard-deletes through the metadata path; granting delete on the data path was too wide),
+# then the probe is removed through the metadata path.
 { printf '%s\n' "$NEW_TOKEN"; printf '{"data":{"ok":"1"}}'; } | bao_as \
-  "bao write $MOUNT/data/$PROBE - >/dev/null && bao read $MOUNT/data/$PROBE >/dev/null && bao delete $MOUNT/metadata/$PROBE >/dev/null" \
-  || { echo "error: the new token cannot write/read/delete under $MOUNT/*/$PREFIX/" >&2; exit 1; }
-echo "   ok: token store write/read/hard-delete"
+  "bao write $MOUNT/data/$PROBE - >/dev/null && bao read $MOUNT/data/$PROBE >/dev/null" \
+  || { echo "error: the new token cannot write/read under $MOUNT/*/$PREFIX/" >&2; exit 1; }
+if printf '%s\n' "$NEW_TOKEN" | bao_as "bao delete $MOUNT/data/$PROBE >/dev/null 2>&1"; then
+  printf '%s\n' "$NEW_TOKEN" | bao_as "bao delete $MOUNT/metadata/$PROBE >/dev/null 2>&1" || true
+  echo "error: the new token can DELETE on the data path; the policy is too wide (Gardian#35: create/read/update only)" >&2; exit 1
+fi
+printf '%s\n' "$NEW_TOKEN" | bao_as "bao delete $MOUNT/metadata/$PROBE >/dev/null" \
+  || { echo "error: the new token cannot hard-delete via $MOUNT/metadata/$PREFIX/ (needed by revocation)" >&2; exit 1; }
+echo "   ok: token store write/read, hard-delete via metadata; data-path delete denied"
 if printf '%s\n' "$NEW_TOKEN" | bao_as 'bao policy list >/dev/null 2>&1'; then
   echo "error: the new token can list policies (sys/policy); it is NOT scoped as intended" >&2; exit 1
 fi
