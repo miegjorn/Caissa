@@ -29,14 +29,21 @@ Two changes ship together behind one flag, `gardian.tokenStore.enabled` (**off b
 ## What the policies grant
 
 Rendered from `deploy/openbao/policies/*.hcl.tmpl` (the token-store policy mirrors Gardian's
-`docs/openbao-token-store-policy.hcl`):
+`docs/openbao-token-store-policy.hcl`, as narrowed in Gardian#35; Caissa#100):
 
 | Policy | Paths | Capabilities |
 |---|---|---|
-| `gardian-token-store` | `secret/data/_gardian/tokens/*` | create, read, update, delete |
+| `gardian-token-store` | `secret/data/_gardian/tokens/*` | create, read, **update** (no delete) |
 | | `secret/metadata/_gardian/tokens/*` | read, list, delete (hard delete, startup health check) |
 | `gardian-read` | `secret/data/occitan/*` | read |
 | | `secret/metadata/occitan/*` | read, list |
+
+Two details that look like omissions but are not:
+- **`update` on the data path is required** even though records are created, not edited. The single-use ID-token check is a
+  create-only (check-and-set) write; when two requests race on one key, the loser's write targets an existing key. Without
+  `update`, OpenBao answers 403 instead of the CAS conflict, so a replay race becomes a store error (503) instead of a clean 401.
+- **`delete` on the data path is deliberately not granted:** the store only hard-deletes through the metadata path. An earlier
+  version of this policy granted it (too wide); the setup script's self-check now fails if the new token can delete on the data path.
 
 Plus OpenBao's `default` policy (which allows the token to renew itself). **Not** granted: `sys/*`, any other
 mount, any path outside `occitan/` and the token-store prefix. If you keep secrets Gardian resolves outside
@@ -82,6 +89,20 @@ Do these in order; the flag must be flipped **after** the Secret exists, or Gard
    kubectl create job -n occitan-system --from=cronjob/gardian-bao-token-renew renew-now
    kubectl logs -n occitan-system job/renew-now      # shows the token's lease duration
    ```
+
+## Applying a corrected policy to a cluster that already ran the setup script
+
+Policies are referenced by name, so rewriting them updates the **existing** token immediately. You do not need a new token, a new
+Secret or a Gardian restart:
+
+```bash
+scripts/setup-gardian-token-store.sh --dry-run            # review the rendered policies first
+scripts/setup-gardian-token-store.sh --policies-only      # rewrite gardian-token-store and gardian-read, nothing else
+```
+
+(Re-running the full script also works, but it creates a new token, replaces the Secret and rotates what Gardian uses.) The script
+re-checks scoping only on a full run, because it needs a token; after `--policies-only`, verify that data-path delete is now
+refused with the token Gardian uses, e.g. a probe `bao delete secret/data/_gardian/tokens/by-id/_probe` must return permission denied.
 
 ## Rollback
 
