@@ -12,7 +12,10 @@ check() { # expected_rc url [env...]
 check 0 https://api.x.ai/v1
 check 0 https://api.openai.com/v1
 check 0 https://generativelanguage.googleapis.com/v1beta/openai
-check 0 https://eu.api.x.ai/v1
+check 2 https://eu.api.x.ai/v1   # exact match only, no implicit subdomains
+check 0 https://eu.api.x.ai/v1 MODEL_ENDPOINT_ALLOWLIST=eu.api.x.ai
+check 0 https://llm.example.org:8443/v1 MODEL_ENDPOINT_ALLOWLIST=llm.example.org:8443
+check 2 https://llm.example.org:9999/v1 MODEL_ENDPOINT_ALLOWLIST=llm.example.org:8443
 check 0 https://llm.example.org/v1 MODEL_ENDPOINT_ALLOWLIST=llm.example.org
 # blocked: RFC-1918, loopback, link-local, metadata, v6
 for u in http://10.0.0.1/ https://10.1.2.3/v1 https://172.16.0.5/ https://172.31.255.1/ \
@@ -21,6 +24,15 @@ for u in http://10.0.0.1/ https://10.1.2.3/v1 https://172.16.0.5/ https://172.31
          https://2130706433/ https://0x7f.0.0.1/ https://017700000001/; do
   check 2 "$u"
 done
+# blocked even when allowlisted: CGNAT, 0/8, broadcast, v4-mapped, single-label
+for u in https://100.64.0.1/ https://100.127.255.254/ https://0.1.2.3/ https://255.255.255.255/ \
+         "https://[::ffff:127.0.0.1]/" "https://[::ffff:192.168.0.1]/" "https://[::ffff:100.64.0.1]/" \
+         "https://[::]/" https://farga/ https://farga:7500/ https://guilhem/; do
+  check 2 "$u"
+  check 2 "$u" MODEL_ENDPOINT_ALLOWLIST=farga,guilhem,100.64.0.1,127.0.0.1
+done
+check 2 https://guilhem.agents.svc.cluster.local:8080/ MODEL_ENDPOINT_ALLOWLIST=guilhem.agents.svc.cluster.local:8080
+check 0 https://8.8.8.8/ MODEL_ENDPOINT_ALLOWLIST=8.8.8.8
 # blocked: cluster-internal / local names
 for u in https://localhost/ https://localhost:7500/ https://foo.localhost/ https://farga.occitan-system.svc.cluster.local:7500/ \
          https://farga.occitan-system.svc/ https://thing.cluster.local/ https://vault.internal/ https://printer.local/; do

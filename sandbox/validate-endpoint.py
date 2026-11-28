@@ -9,11 +9,16 @@ OPENAI_API_BASE (see Occitan#40, Caissa#63). Rules, all must pass:
 
   1. scheme is https, no userinfo, host present
   2. host is not localhost / *.localhost / *.local / *.cluster.local /
-     *.svc / *.svc.cluster.local / *.internal
-  3. host is not an IP literal in a private, loopback, link-local, reserved,
-     multicast or unspecified range (RFC-1918, 127/8, 169.254/16, ::1, fc00::/7 ...)
-  4. host is in the allowlist: MODEL_ENDPOINT_ALLOWLIST (comma-separated,
-     exact host or parent domain), default DEFAULT_ALLOWLIST below
+     *.svc / *.internal, and is not a single-label name (e.g. "farga")
+  3. host is not an IP literal in a denied range: 0/8, 10/8, 100.64/10 (CGNAT),
+     127/8, 169.254/16, 172.16/12, 192.168/16, broadcast, ::, ::1, fc00::/7,
+     fe80::/10, plus any other non-global/multicast address; IPv4-mapped IPv6
+     (::ffff:a.b.c.d) is judged by its embedded IPv4
+  4. host (or host:port) is in the allowlist: MODEL_ENDPOINT_ALLOWLIST
+     (comma-separated, exact match, case-insensitive, no wildcards),
+     default DEFAULT_ALLOWLIST below. Unlike Amassada's
+     AMASSADA_ENDPOINT_ALLOWLIST, an allowlist hit does NOT bypass rules 1-3
+     or 5: the shim only ever calls external providers.
   5. every address the host resolves to is globally routable
      (skipped with --no-resolve, used by offline tests only)
 """
@@ -36,7 +41,21 @@ def block(msg):
     sys.exit(2)
 
 
+DENIED_V4 = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+    "255.255.255.255/32",
+)]
+DENIED_V6 = [ipaddress.ip_network(n) for n in ("::/128", "::1/128", "fc00::/7", "fe80::/10")]
+
+
 def is_public(ip):
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    nets = DENIED_V4 if ip.version == 4 else DENIED_V6
+    if any(ip in n for n in nets):
+        return False
+    # Belt and braces: reserved/multicast/etc. that the explicit lists miss.
     return ip.is_global and not ip.is_multicast
 
 
@@ -75,6 +94,8 @@ def main(argv):
         block("host %r is a loopback/cluster-internal name" % host)
 
     ip = parse_ip(host)
+    if ip is None and "." not in host:
+        block("host %r is a single-label (cluster-internal style) name" % host)
     if ip is not None and not is_public(ip):
         block("host %s is in a private/loopback/reserved range" % ip)
     # Reject numeric-looking hosts that ipaddress doesn't parse (e.g. 2130706433,
@@ -89,7 +110,8 @@ def main(argv):
         for h in os.environ.get("MODEL_ENDPOINT_ALLOWLIST", DEFAULT_ALLOWLIST).split(",")
         if h.strip()
     ]
-    if not any(host == a or host.endswith("." + a) for a in allow):
+    hostport = "%s:%d" % (host, parts.port) if parts.port else None
+    if host not in allow and hostport not in allow:
         block("host %r is not in MODEL_ENDPOINT_ALLOWLIST (%s)" % (host, ",".join(allow)))
 
     if resolve and ip is None:
