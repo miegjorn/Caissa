@@ -33,6 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test sandbox endpoint validator (SSRF guard)
+        run: sh sandbox/test-validate-endpoint.sh
+
       # caissa-core → amassada-core → fondament-core (transitive path deps),
       # plus corrier-core and nervi-core (Corrièr Matrix-gateway cutover).
       # Check out all four upstream repos as named build contexts.
