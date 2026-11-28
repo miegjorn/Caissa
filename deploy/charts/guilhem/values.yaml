@@ -3,6 +3,10 @@
 
 image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-6c3c225
 generation: guilhem
+# OpenBao image for the `fetch-tokens` initContainers (it provides the `bao` CLI). Pinned: `latest` is not
+# reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
+# the occitan chart's openbao.image.
+openbaoImage: openbao/openbao:2.3.1
 # Lean CLI image for sidecars that only need the caissa binary (no agent sandbox).
 # CI keeps this current with every push to Caissa main.
 caissaImage: ghcr.io/miegjorn/caissa:latest

@@ -197,7 +197,7 @@ spec:
         # Guilhem (and its claude subprocess) can use git/gh/glab. OpenBao stays the
         # source of truth; nothing is duplicated into a long-lived k8s secret.
         - name: fetch-tokens
-          image: openbao/openbao:latest
+          image: {{ .Values.openbaoImage }}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:

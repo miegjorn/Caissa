@@ -1,6 +1,10 @@
 # caissa binary image used for all component agent pods.
 # Same binary as Guilhem — only the Farga project context differs.
 image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-ab2b3b2
+# OpenBao image for the `fetch-tokens` initContainers (it provides the `bao` CLI). Pinned: `latest` is not
+# reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
+# the occitan chart's openbao.image.
+openbaoImage: openbao/openbao:2.3.1
 
 # Image for issue-sync CronJobs. Must have: gh, curl, sh.
 # ghcr.io/cli/cli never published Docker images — ubuntu:22.04 has gh in apt.
