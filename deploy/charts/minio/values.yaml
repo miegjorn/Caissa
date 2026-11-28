@@ -1,6 +1,14 @@
 storage: 5Gi
+# Images (Caissa#96). The OFFICIAL images are no longer pullable: Docker Hub `minio/*` answers "denied" and
+# `quay.io/minio/*` has no manifests (checked with `docker manifest inspect`, with working controls on both
+# registries). The defaults below are therefore the old, BROKEN references, kept unchanged only until the
+# replacement is chosen; set all four explicitly (e.g. in the ArgoCD app's values) to a pinned image that pulls.
+# `imageTag`/`mcImageTag` may be empty when the image is pinned by digest (`repo@sha256:...`).
 image: minio/minio
 imageTag: latest
+# Client used by the bucket-init Job (previously hard-coded to minio/mc:latest in the template).
+mcImage: minio/mc
+mcImageTag: latest
 rootUser: occitan
 rootPassword: occitan-dev   # dev only, overridden in prod via secret
 bucket: fondament-registry

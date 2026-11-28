@@ -31,7 +31,7 @@ spec:
     spec:
       containers:
         - name: minio
-          image: "{{ .Values.image }}:{{ .Values.imageTag }}"
+          image: "{{ .Values.image }}{{ if .Values.imageTag }}:{{ .Values.imageTag }}{{ end }}"
           imagePullPolicy: IfNotPresent
           command:
             - minio
@@ -126,7 +126,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: mc
-          image: minio/mc:latest
+          image: {{ .Values.mcImage }}{{ if .Values.mcImageTag }}:{{ .Values.mcImageTag }}{{ end }}
           imagePullPolicy: IfNotPresent
           command:
             - sh
