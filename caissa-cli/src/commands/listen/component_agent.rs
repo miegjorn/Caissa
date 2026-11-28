@@ -11,32 +11,7 @@ pub(crate) async fn run_nervi_loop_if_component(state: Arc<ListenState>) {
     let component = state.farga_project.clone();
     tracing::info!("[component-agent/{component}] Nervi subscriber loop starting");
     loop {
-        let issues_subject = format!("occitan.issues.{component}");
-        let dispatch_subject = format!("occitan.dispatch.{component}");
-
-        let mut tagged: Vec<serde_json::Value> = Vec::new();
-
-        match poll_nervi_subject(&state, &issues_subject, 20).await {
-            Ok(msgs) if !msgs.is_empty() => {
-                tracing::info!("[component-agent/{component}] {} issue messages", msgs.len());
-                for m in msgs {
-                    tagged.push(serde_json::json!({"type": "issue", "data": m}));
-                }
-            }
-            Err(e) => tracing::warn!("[component-agent/{component}] issues poll error: {e}"),
-            _ => {}
-        }
-
-        match poll_nervi_subject(&state, &dispatch_subject, 10).await {
-            Ok(msgs) if !msgs.is_empty() => {
-                tracing::info!("[component-agent/{component}] {} dispatch messages", msgs.len());
-                for m in msgs {
-                    tagged.push(serde_json::json!({"type": "dispatch", "data": m}));
-                }
-            }
-            Err(e) => tracing::warn!("[component-agent/{component}] dispatch poll error: {e}"),
-            _ => {}
-        }
+        let tagged = collect_tagged_messages(&state, &component).await;
 
         if !tagged.is_empty() {
             let payload = serde_json::to_string(&tagged).unwrap_or_default();
@@ -49,8 +24,74 @@ pub(crate) async fn run_nervi_loop_if_component(state: Arc<ListenState>) {
     }
 }
 
+/// Poll both of a component's Nervi subjects once and return the messages
+/// tagged `issue` / `dispatch`, in the shape handed to the component agent.
+///
+/// A poll error (transport failure OR an undecodable/error response) is logged
+/// at warn level and skipped; it never prevents the other subject, or any later
+/// call, from delivering messages. This is the parse -> dispatch seam that the
+/// original swallow bug (Caissa 6af15423) lived behind; see the tests below.
+pub(crate) async fn collect_tagged_messages(state: &ListenState, component: &str) -> Vec<serde_json::Value> {
+    let issues_subject = format!("occitan.issues.{component}");
+    let dispatch_subject = format!("occitan.dispatch.{component}");
+
+    let mut tagged: Vec<serde_json::Value> = Vec::new();
+
+    match poll_nervi_subject(state, &issues_subject, 20).await {
+        Ok(msgs) if !msgs.is_empty() => {
+            tracing::info!("[component-agent/{component}] {} issue messages", msgs.len());
+            for m in msgs {
+                tagged.push(serde_json::json!({"type": "issue", "data": m}));
+            }
+        }
+        Err(e) => tracing::warn!("[component-agent/{component}] issues poll error: {e}"),
+        _ => {}
+    }
+
+    match poll_nervi_subject(state, &dispatch_subject, 10).await {
+        Ok(msgs) if !msgs.is_empty() => {
+            tracing::info!("[component-agent/{component}] {} dispatch messages", msgs.len());
+            for m in msgs {
+                tagged.push(serde_json::json!({"type": "dispatch", "data": m}));
+            }
+        }
+        Err(e) => tracing::warn!("[component-agent/{component}] dispatch poll error: {e}"),
+        _ => {}
+    }
+
+    tagged
+}
+
+/// Decode a raw nervi-mcp HTTP body (SSE-framed or bare JSON) into messages.
+///
+/// Unlike the pre-fix behaviour, a body that is not JSON, or that carries a
+/// JSON-RPC `error`, is an `Err` (so the caller logs it) rather than an
+/// indistinguishable empty batch. A well-formed response with zero messages is
+/// still `Ok(vec![])`.
+pub(crate) fn decode_nervi_response(body: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+    // SSE frames each response as "event: message\ndata: {...}\n\n"; unwrap the data line.
+    let json_str = body.lines()
+        .find(|l| l.starts_with("data: "))
+        .map(|l| &l["data: ".len()..])
+        .unwrap_or(body);
+    let resp: serde_json::Value = serde_json::from_str(json_str)
+        .map_err(|e| anyhow::anyhow!("nervi_subscribe response is not valid JSON: {e} (body: {})", truncate_for_log(body)))?;
+    if let Some(err) = resp.get("error") {
+        anyhow::bail!("nervi_subscribe returned a JSON-RPC error: {err}");
+    }
+    if resp.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()) == Some(true) {
+        anyhow::bail!("nervi_subscribe tool error: {}", truncate_for_log(&resp.to_string()));
+    }
+    Ok(parse_nervi_messages(&resp))
+}
+
+fn truncate_for_log(s: &str) -> String {
+    s.chars().take(200).collect()
+}
+
 /// Direct HTTP call to the Nervi MCP server to drain messages from a subject.
-/// Returns the parsed message array; empty vec on any parse failure.
+/// Returns the parsed message array. A transport failure or an undecodable /
+/// error response is an `Err` (logged by the caller), never a silent empty batch.
 pub(crate) async fn poll_nervi_subject(state: &ListenState, subject: &str, max_messages: u32) -> anyhow::Result<Vec<serde_json::Value>> {
     if state.nervi_mcp_url.is_empty() {
         return Ok(vec![]);
@@ -81,13 +122,7 @@ pub(crate) async fn poll_nervi_subject(state: &ListenState, subject: &str, max_m
         .await?
         .text()
         .await?;
-    // SSE frames each response as "event: message\ndata: {...}\n\n"; unwrap the data line.
-    let json_str = resp.lines()
-        .find(|l| l.starts_with("data: "))
-        .map(|l| &l["data: ".len()..])
-        .unwrap_or(&resp);
-    let resp: serde_json::Value = serde_json::from_str(json_str).unwrap_or(serde_json::Value::Null);
-    Ok(parse_nervi_messages(&resp))
+    decode_nervi_response(&resp)
 }
 
 /// Parse the MCP tools/call response for nervi_subscribe.
@@ -495,5 +530,136 @@ mod nervi_message_parsing_tests {
         let msgs = parse_nervi_messages(&resp);
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0]["sequence"], 1);
+    }
+}
+
+#[cfg(test)]
+mod nervi_poll_integration_tests {
+    use super::*;
+    use wiremock::matchers::{body_string_contains, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_state(nervi_mcp_url: String) -> ListenState {
+        ListenState {
+            farga_url: String::new(),
+            farga_project: "nervi".into(),
+            farga_mcp_url: String::new(),
+            chronicle_model: "claude-haiku-4-5-20251001".into(),
+            matrix_model: String::new(),
+            amassada_url: String::new(),
+            dispatcher_mcp_url: String::new(),
+            charradissa_mcp_url: String::new(),
+            nervi_mcp_url,
+            fondament_path: String::new(),
+            fondament_url: String::new(),
+            generation: "nervi-agent".into(),
+            sre_matrix_room_id: String::new(),
+            backlog_matrix_room_id: String::new(),
+            dream_model: String::new(),
+            dream_matrix_room_id: String::new(),
+            component_name: "nervi".into(),
+            nats_url: String::new(),
+        }
+    }
+
+    /// SSE-framed nervi_subscribe response, as nervi-mcp really sends it.
+    fn sse_with_messages(subject: &str, payloads: &[&str]) -> String {
+        let messages: Vec<_> = payloads.iter().enumerate().map(|(i, p)| serde_json::json!({
+            "sequence": i + 1, "subject": subject, "qualifier": "info",
+            "payload": p, "timestamp": "2026-07-04T05:33:51Z"
+        })).collect();
+        let sc = serde_json::json!({"subject": subject, "count": messages.len(), "messages": messages});
+        let resp = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {
+            "structuredContent": sc,
+            "content": [{"type": "text", "text": sc.to_string()}]
+        }});
+        format!("event: message\ndata: {resp}\n\n")
+    }
+
+    async fn mount(server: &MockServer, subject: &str, body: String, times: Option<u64>) {
+        let mut m = Mock::given(method("POST"))
+            .and(body_string_contains(subject))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body));
+        if let Some(n) = times {
+            m = m.up_to_n_times(n);
+        }
+        m.mount(server).await;
+    }
+
+    #[tokio::test]
+    async fn well_formed_dispatch_message_reaches_the_handler_input() {
+        let server = MockServer::start().await;
+        mount(&server, "occitan.dispatch.nervi", sse_with_messages("occitan.dispatch.nervi", &["{\"task\":\"do it\"}"]), None).await;
+        mount(&server, "occitan.issues.nervi", sse_with_messages("occitan.issues.nervi", &[]), None).await;
+        let state = test_state(server.uri());
+
+        let tagged = collect_tagged_messages(&state, "nervi").await;
+
+        assert_eq!(tagged.len(), 1, "delivered message was consumed but dropped: {tagged:?}");
+        assert_eq!(tagged[0]["type"], "dispatch");
+        assert_eq!(tagged[0]["data"]["payload"], "{\"task\":\"do it\"}");
+    }
+
+    #[tokio::test]
+    async fn issue_and_dispatch_are_both_delivered_and_tagged() {
+        let server = MockServer::start().await;
+        mount(&server, "occitan.dispatch.nervi", sse_with_messages("occitan.dispatch.nervi", &["d1", "d2"]), None).await;
+        mount(&server, "occitan.issues.nervi", sse_with_messages("occitan.issues.nervi", &["i1"]), None).await;
+        let state = test_state(server.uri());
+
+        let tagged = collect_tagged_messages(&state, "nervi").await;
+
+        let types: Vec<_> = tagged.iter().map(|t| t["type"].as_str().unwrap()).collect();
+        assert_eq!(types, vec!["issue", "dispatch", "dispatch"]);
+    }
+
+    #[tokio::test]
+    async fn malformed_response_is_an_error_not_a_silent_empty_batch() {
+        let server = MockServer::start().await;
+        mount(&server, "occitan.dispatch.nervi", "event: message\ndata: {not json at all\n\n".into(), None).await;
+        let state = test_state(server.uri());
+
+        let res = poll_nervi_subject(&state, "occitan.dispatch.nervi", 10).await;
+
+        let err = res.expect_err("undecodable body must surface as Err so the loop logs it");
+        assert!(err.to_string().contains("not valid JSON"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn jsonrpc_error_response_is_an_error() {
+        let server = MockServer::start().await;
+        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"bad args\"}}\n\n";
+        mount(&server, "occitan.dispatch.nervi", body.into(), None).await;
+        let state = test_state(server.uri());
+
+        let res = poll_nervi_subject(&state, "occitan.dispatch.nervi", 10).await;
+
+        assert!(res.is_err(), "a JSON-RPC error must not look like an empty batch");
+    }
+
+    #[tokio::test]
+    async fn parse_failure_does_not_stop_later_messages_from_being_delivered() {
+        let server = MockServer::start().await;
+        // First dispatch poll: garbage. Every later dispatch poll: a good message.
+        mount(&server, "occitan.dispatch.nervi", "data: {garbage\n\n".into(), Some(1)).await;
+        mount(&server, "occitan.dispatch.nervi", sse_with_messages("occitan.dispatch.nervi", &["after-error"]), None).await;
+        mount(&server, "occitan.issues.nervi", sse_with_messages("occitan.issues.nervi", &["i1"]), None).await;
+        let state = test_state(server.uri());
+
+        let first = collect_tagged_messages(&state, "nervi").await;
+        // The bad dispatch poll is skipped, but the issue message on the other subject still arrives.
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["type"], "issue");
+
+        let second = collect_tagged_messages(&state, "nervi").await;
+        let dispatches: Vec<_> = second.iter().filter(|t| t["type"] == "dispatch").collect();
+        assert_eq!(dispatches.len(), 1, "loop did not recover after a parse error: {second:?}");
+        assert_eq!(dispatches[0]["data"]["payload"], "after-error");
+    }
+
+    #[tokio::test]
+    async fn empty_nervi_url_polls_nothing() {
+        let state = test_state(String::new());
+        assert!(collect_tagged_messages(&state, "nervi").await.is_empty());
     }
 }
