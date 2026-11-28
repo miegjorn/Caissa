@@ -1,0 +1,133 @@
+{{- if .Values.fargaWriteToken.enabled }}
+{{- if not .Values.gardian.adminSecrets.enabled }}
+{{- fail "fargaWriteToken.enabled requires gardian.adminSecrets.enabled: the minter needs GARDIAN_ROOT_TOKEN and GARDIAN_API_KEY (see docs/runbooks/gardian-admin-secrets.md)" }}
+{{- end }}
+# Deploy-time minter for the Farga write secret (Caissa#80, Option C).
+#
+# Holds the only copies of GARDIAN_ROOT_TOKEN and GARDIAN_API_KEY outside Gardian: they are fetched from
+# OpenBao by an initContainer into a memory-backed volume and read from files by `caissa mint-token`.
+# No consumer, and not Farga, ever mounts them. The ServiceAccount below can only touch the Secret
+# `farga-write-token`, in the listed namespaces.
+#
+# NOTE: there is no NetworkPolicy yet (Caissa#76), so anything in the cluster that can reach
+# gardian:7400 can use a root bearer it obtains; keep this Job's blast radius in mind.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: farga-token-minter
+  namespace: occitan-system
+  labels:
+    {{- include "occitan.labels" . | nindent 4 }}
+{{- range .Values.fargaWriteToken.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: farga-token-minter
+  namespace: {{ . }}
+  labels:
+    {{- include "occitan.labels" $ | nindent 4 }}
+rules:
+  # Server-side apply needs get+patch on the named Secret, and create when it does not exist yet.
+  # `create` cannot be limited by resourceNames (Kubernetes restriction), so it is namespace-wide
+  # for Secrets; get/patch stay pinned to farga-write-token. No list/watch/delete.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["farga-write-token"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: farga-token-minter
+  namespace: {{ . }}
+  labels:
+    {{- include "occitan.labels" $ | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: farga-token-minter
+    namespace: occitan-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: farga-token-minter
+{{- end }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: farga-token-minter
+  namespace: occitan-system
+  labels:
+    {{- include "occitan.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.fargaWriteToken.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          serviceAccountName: farga-token-minter
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          initContainers:
+            - name: fetch-admin-secrets
+              image: {{ .Values.openbao.image }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  umask 077
+                  bao kv get -field={{ .Values.gardian.adminSecrets.field }} {{ .Values.gardian.adminSecrets.rootTokenPath }} > /admin/root-token
+                  bao kv get -field={{ .Values.gardian.adminSecrets.field }} {{ .Values.gardian.adminSecrets.apiKeyPath }} > /admin/api-key
+                  echo "minter credentials fetched"
+              env:
+                - name: BAO_ADDR
+                  value: {{ .Values.gardian.env.BAO_ADDR | quote }}
+                - name: BAO_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: openbao
+                      key: token
+              volumeMounts:
+                - name: admin
+                  mountPath: /admin
+          containers:
+            - name: mint-token
+              image: {{ .Values.fargaWriteToken.image }}:{{ .Values.fargaWriteToken.imageTag }}
+              command:
+                - caissa
+                - mint-token
+                - --gardian-url={{ .Values.fargaWriteToken.gardianUrl }}
+                - --address={{ .Values.fargaWriteToken.address }}
+                {{- range .Values.fargaWriteToken.namespaces }}
+                - --namespace={{ . }}
+                {{- end }}
+                {{- if .Values.fargaWriteToken.clearPrevious }}
+                - --clear-previous
+                {{- end }}
+              volumeMounts:
+                - name: admin
+                  mountPath: /admin
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+          volumes:
+            - name: admin
+              emptyDir:
+                medium: Memory
+{{- end }}

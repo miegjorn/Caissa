@@ -68,6 +68,24 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
+            # Write authentication (Farga#19). off = unauthenticated writes as before. Flip to
+            # enforce ONLY after the minter has populated this Secret and every caller sends the
+            # bearer (docs/proposals/farga-write-token.md, rollout order).
+            - name: FARGA_AUTH_MODE
+              value: {{ .Values.farga.authMode | default "off" | quote }}
+            - name: FARGA_WRITE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: farga-write-token
+                  key: token
+                  optional: true
+            # Overlap window during a rotation (Farga#24): accepted alongside the current token.
+            - name: FARGA_WRITE_TOKEN_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: farga-write-token
+                  key: previous
+                  optional: true
           volumeMounts:
             - name: data
               mountPath: /data
