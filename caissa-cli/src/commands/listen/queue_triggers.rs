@@ -562,6 +562,7 @@ Your written response IS the mission summary — it is recorded to Farga automat
 Near the end of this run, PUT your next scheduled wake to Farga's KV store:
 
 curl -X PUT {{farga_url}}/kv/schedule/guilhem__mission-pulse \
+  -H "Authorization: Bearer $FARGA_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{{"value": {{"next_due": "<ISO8601 UTC, your own judgment -- default roughly
   one week out (matching mission-pulse's original weekly cadence) if nothing

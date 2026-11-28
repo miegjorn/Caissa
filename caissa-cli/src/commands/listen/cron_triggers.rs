@@ -188,6 +188,7 @@ instance) to understand where the stack stands.
 Near the end of this run, PUT your next scheduled wake to Farga's KV store:
 
 curl -X PUT {{farga_url}}/kv/schedule/guilhem__chronicle \
+  -H "Authorization: Bearer $FARGA_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{{"value": {{"next_due": "<ISO8601 UTC, your own judgment -- default roughly
   six hours out (matching chronicle's original cadence) if nothing suggests
@@ -706,6 +707,7 @@ Do not just narrate what you did. Chronicle what the stack is becoming.
 Near the end of this run, PUT your next scheduled wake to Farga's KV store:
 
 curl -X PUT {{farga_url}}/kv/schedule/guilhem__dream \
+  -H "Authorization: Bearer $FARGA_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{{"value": {{"next_due": "<ISO8601 UTC, your own judgment -- default roughly
   one day out (matching dream's original nightly cadence) if nothing suggests
@@ -821,6 +823,7 @@ finding to justify the tick.
 Near the end of this run, PUT your next scheduled wake to Farga's KV store:
 
 curl -X PUT {{farga_url}}/kv/schedule/guilhem__farcaster \
+  -H "Authorization: Bearer $FARGA_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{{"value": {{"next_due": "<ISO8601 UTC, your own judgment -- default
   roughly 6 hours out if nothing suggests otherwise>", "note": "<one line on
@@ -953,6 +956,7 @@ Do not wait for a reply. There is no live human-approval block in this flow.
 Near the end of this run, PUT your next scheduled wake to Farga's KV store:
 
 curl -X PUT {{farga_url}}/kv/schedule/{component}__meditate \
+  -H "Authorization: Bearer $FARGA_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{{"value": {{"next_due": "<ISO8601 UTC, your own judgment -- default roughly
   one week out if nothing suggests otherwise>", "note": "<one line on why this

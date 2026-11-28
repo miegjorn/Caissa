@@ -416,8 +416,7 @@ async fn post_bug_signal(
             "source": "sre-watchdog"
         }]
     });
-    client
-        .post(format!("{}/signals", farga_url))
+    caissa_core::farga_auth::authorize(client.post(format!("{}/signals", farga_url)))
         .json(&payload)
         .send()
         .await?

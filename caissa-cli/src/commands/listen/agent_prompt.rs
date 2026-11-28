@@ -260,7 +260,7 @@ mod turn_context_block_tests {
 /// component, not just Guilhem).
 pub(crate) fn agent_mcp_servers(state: &ListenState) -> serde_json::Value {
     serde_json::json!({
-        "farga": { "type": "http", "url": state.farga_mcp_url },
+        "farga": caissa_core::farga_auth::mcp_server(&state.farga_mcp_url),
         "dispatcher": { "type": "http", "url": state.dispatcher_mcp_url },
         "charradissa": { "type": "http", "url": state.charradissa_mcp_url },
         "nervi": { "type": "http", "url": state.nervi_mcp_url },

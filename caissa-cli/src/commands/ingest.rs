@@ -265,8 +265,7 @@ async fn write_context_node(
         }
     });
 
-    let resp = client
-        .post(farga_mcp_url)
+    let resp = caissa_core::farga_auth::authorize(client.post(farga_mcp_url))
         .json(&body)
         .timeout(std::time::Duration::from_secs(15))
         .send()
