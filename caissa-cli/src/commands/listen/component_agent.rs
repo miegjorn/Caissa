@@ -52,6 +52,9 @@ pub(crate) async fn collect_tagged_messages(state: &ListenState, component: &str
         Ok(msgs) if !msgs.is_empty() => {
             tracing::info!("[component-agent/{component}] {} dispatch messages", msgs.len());
             for m in msgs {
+                // Semantic ack: proves the message was fetched AND parsed, i.e. it
+                // is about to reach the agent. Best-effort; never blocks handling.
+                ack_dispatch(state, component, &m).await;
                 tagged.push(serde_json::json!({"type": "dispatch", "data": m}));
             }
         }
@@ -60,6 +63,67 @@ pub(crate) async fn collect_tagged_messages(state: &ListenState, component: &str
     }
 
     tagged
+}
+
+/// Max characters of the task kept in an ack's summary.
+const ACK_SUMMARY_CHARS: usize = 100;
+
+/// Build the ack signal content for one parsed dispatch message:
+/// `Processing dispatch <msg_id>: <task_summary>. seq=<nats_seq>`.
+///
+/// `message.payload` is a JSON string (the original nervi_publish payload), so
+/// it is parsed first and the task text is taken from the first of `task`,
+/// `prompt`, `description`, `text`, `message` that is a string; otherwise the
+/// raw payload string is used. `msg_id` is the optional Nats-Msg-Id that
+/// nervi_subscribe may expose as `msg_id`; absent => "unknown".
+pub(crate) fn build_dispatch_ack_content(msg: &serde_json::Value) -> String {
+    let msg_id = msg.get("msg_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("unknown");
+    let seq = match msg.get("sequence") {
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        _ => "unknown".to_string(),
+    };
+    let raw = match msg.get("payload") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    };
+    let task = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|p| {
+            ["task", "prompt", "description", "text", "message"]
+                .iter()
+                .find_map(|k| p.get(*k).and_then(|v| v.as_str()).map(str::to_string))
+        })
+        .unwrap_or(raw);
+    let summary: String = task.chars().take(ACK_SUMMARY_CHARS).collect();
+    format!("Processing dispatch {msg_id}: {summary}. seq={seq}")
+}
+
+/// Write one ack signal to Farga for a successfully parsed dispatch message.
+/// Best-effort: failures are logged and swallowed; no-op when Farga is unset.
+pub(crate) async fn ack_dispatch(state: &ListenState, component: &str, msg: &serde_json::Value) {
+    if state.farga_url.is_empty() {
+        return;
+    }
+    let payload = SignalPayload {
+        project: state.farga_project.clone(),
+        signals: vec![SignalItem {
+            project: state.farga_project.clone(),
+            content: build_dispatch_ack_content(msg),
+            source: format!("{component}-dispatch-ack"),
+        }],
+    };
+    let result = reqwest::Client::new()
+        .post(format!("{}/signals", state.farga_url))
+        .json(&payload)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status());
+    if let Err(e) = result {
+        tracing::warn!("[component-agent/{component}] dispatch ack write failed (continuing): {e}");
+    }
 }
 
 /// Decode a raw nervi-mcp HTTP body (SSE-framed or bare JSON) into messages.
@@ -661,5 +725,136 @@ mod nervi_poll_integration_tests {
     async fn empty_nervi_url_polls_nothing() {
         let state = test_state(String::new());
         assert!(collect_tagged_messages(&state, "nervi").await.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod dispatch_ack_tests {
+    use super::*;
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn msg(payload: &str) -> serde_json::Value {
+        serde_json::json!({"sequence": 48, "subject": "occitan.dispatch.nervi", "qualifier": "info", "payload": payload})
+    }
+
+    #[test]
+    fn content_uses_task_from_json_payload_and_unknown_msg_id() {
+        let c = build_dispatch_ack_content(&msg("{\"task\":\"rotate the keys\"}"));
+        assert_eq!(c, "Processing dispatch unknown: rotate the keys. seq=48");
+    }
+
+    #[test]
+    fn content_includes_msg_id_when_nervi_provides_it() {
+        let mut m = msg("{\"task\":\"x\"}");
+        m["msg_id"] = "abc-123".into();
+        assert_eq!(build_dispatch_ack_content(&m), "Processing dispatch abc-123: x. seq=48");
+    }
+
+    #[test]
+    fn content_falls_back_to_raw_payload_when_not_json_or_no_task_field() {
+        assert_eq!(build_dispatch_ack_content(&msg("just text")), "Processing dispatch unknown: just text. seq=48");
+        assert_eq!(
+            build_dispatch_ack_content(&msg("{\"other\":1}")),
+            "Processing dispatch unknown: {\"other\":1}. seq=48"
+        );
+    }
+
+    #[test]
+    fn summary_is_truncated_to_100_chars_not_bytes() {
+        let long = "é".repeat(150);
+        let c = build_dispatch_ack_content(&msg(&long));
+        let summary = c.strip_prefix("Processing dispatch unknown: ").unwrap().strip_suffix(". seq=48").unwrap();
+        assert_eq!(summary.chars().count(), 100);
+    }
+
+    fn state(nervi: String, farga: String) -> ListenState {
+        ListenState {
+            farga_url: farga,
+            farga_project: "nervi".into(),
+            farga_mcp_url: String::new(),
+            chronicle_model: String::new(),
+            matrix_model: String::new(),
+            amassada_url: String::new(),
+            dispatcher_mcp_url: String::new(),
+            charradissa_mcp_url: String::new(),
+            nervi_mcp_url: nervi,
+            fondament_path: String::new(),
+            fondament_url: String::new(),
+            generation: "nervi-agent".into(),
+            sre_matrix_room_id: String::new(),
+            backlog_matrix_room_id: String::new(),
+            dream_model: String::new(),
+            dream_matrix_room_id: String::new(),
+            component_name: "nervi".into(),
+            nats_url: String::new(),
+        }
+    }
+
+    fn sse(subject: &str, payloads: &[&str]) -> String {
+        let messages: Vec<_> = payloads.iter().enumerate().map(|(i, p)| serde_json::json!({
+            "sequence": i + 1, "subject": subject, "qualifier": "info", "payload": p, "timestamp": "t"
+        })).collect();
+        let sc = serde_json::json!({"subject": subject, "count": messages.len(), "messages": messages});
+        format!("event: message\ndata: {}\n\n", serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent": sc}}))
+    }
+
+    async fn nervi_with(dispatch: String, issues: String) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(body_string_contains("occitan.dispatch.nervi"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(dispatch)).mount(&server).await;
+        Mock::given(method("POST")).and(body_string_contains("occitan.issues.nervi"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(issues)).mount(&server).await;
+        server
+    }
+
+    #[tokio::test]
+    async fn one_ack_per_parsed_dispatch_message_with_spec_shape() {
+        let nervi = nervi_with(sse("occitan.dispatch.nervi", &["{\"task\":\"a\"}", "{\"task\":\"b\"}"]), sse("occitan.issues.nervi", &["i"])).await;
+        let farga = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/signals"))
+            .and(body_string_contains("\"source\":\"nervi-dispatch-ack\""))
+            .and(body_string_contains("\"project\":\"nervi\""))
+            .respond_with(ResponseTemplate::new(200)).expect(2).mount(&farga).await;
+
+        let tagged = collect_tagged_messages(&state(nervi.uri(), farga.uri()), "nervi").await;
+
+        assert_eq!(tagged.iter().filter(|t| t["type"] == "dispatch").count(), 2);
+        let reqs = farga.received_requests().await.unwrap();
+        let bodies: Vec<String> = reqs.iter().map(|r| String::from_utf8_lossy(&r.body).to_string()).collect();
+        assert!(bodies.iter().any(|b| b.contains("Processing dispatch unknown: a. seq=1")), "{bodies:?}");
+        assert!(bodies.iter().any(|b| b.contains("Processing dispatch unknown: b. seq=2")), "{bodies:?}");
+        // Issues are not dispatches: no ack for them.
+        assert!(!bodies.iter().any(|b| b.contains("seq=1") && b.contains("Processing dispatch unknown: i")));
+    }
+
+    #[tokio::test]
+    async fn no_ack_when_the_batch_fails_to_parse() {
+        let nervi = nervi_with("data: {garbage\n\n".into(), sse("occitan.issues.nervi", &[])).await;
+        let farga = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/signals")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&farga).await;
+
+        let tagged = collect_tagged_messages(&state(nervi.uri(), farga.uri()), "nervi").await;
+
+        assert!(tagged.is_empty());
+        assert!(farga.received_requests().await.unwrap().is_empty(), "acked a message that never parsed");
+    }
+
+    #[tokio::test]
+    async fn farga_failure_never_blocks_dispatch_handling() {
+        let nervi = nervi_with(sse("occitan.dispatch.nervi", &["{\"task\":\"a\"}"]), sse("occitan.issues.nervi", &[])).await;
+        let farga = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/signals")).respond_with(ResponseTemplate::new(500)).mount(&farga).await;
+
+        let tagged = collect_tagged_messages(&state(nervi.uri(), farga.uri()), "nervi").await;
+
+        assert_eq!(tagged.len(), 1, "ack failure must not drop the dispatch");
+    }
+
+    #[tokio::test]
+    async fn unreachable_farga_never_blocks_dispatch_handling() {
+        let nervi = nervi_with(sse("occitan.dispatch.nervi", &["x"]), sse("occitan.issues.nervi", &[])).await;
+        let tagged = collect_tagged_messages(&state(nervi.uri(), "http://127.0.0.1:1".into()), "nervi").await;
+        assert_eq!(tagged.len(), 1);
     }
 }
