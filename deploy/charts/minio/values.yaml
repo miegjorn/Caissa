@@ -1,14 +1,20 @@
 storage: 5Gi
-# Images (Caissa#96). The OFFICIAL images are no longer pullable: Docker Hub `minio/*` answers "denied" and
-# `quay.io/minio/*` has no manifests (checked with `docker manifest inspect`, with working controls on both
-# registries). The defaults below are therefore the old, BROKEN references, kept unchanged only until the
-# replacement is chosen; set all four explicitly (e.g. in the ArgoCD app's values) to a pinned image that pulls.
+# Images (Caissa#96). IMPORTANT: these are a THIRD-PARTY community fork, used as a STOP-GAP.
+# The official images are no longer pullable (Docker Hub `minio/*` answers "denied"; `quay.io/minio/*` has no
+# manifests), so the chart defaults to `pgsty/minio` / `pgsty/mc`, a community-maintained fork of
+# upstream MinIO (Docker Hub: "Community-maintained fork of minio/minio"). It is not run or audited by us and
+# its client identifies itself as "Silo object storage client"; this MinIO stores the Fondament registry, so
+# treat it as temporary. The long-term replacement is tracked in Caissa#102 (Garage).
+# Both are pinned by DIGEST (the multi-arch index digest, so amd64 and arm64 nodes both work) so a retag
+# upstream cannot change what we run. pgsty/mc only publishes `latest*` tags, hence no version tag for it.
+# Re-resolve a digest with: docker buildx imagetools inspect <image>:<tag>   (shows "Digest:", no pull)
+# Override all four values per environment (e.g. in the ArgoCD app's values) to use anything else.
 # `imageTag`/`mcImageTag` may be empty when the image is pinned by digest (`repo@sha256:...`).
-image: minio/minio
-imageTag: latest
+image: pgsty/minio
+imageTag: RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
 # Client used by the bucket-init Job (previously hard-coded to minio/mc:latest in the template).
-mcImage: minio/mc
-mcImageTag: latest
+mcImage: pgsty/mc@sha256:b532278b7a3747dbab6fe45eebb40a653efa704e6758e24e9d9ec54fc96c1800
+mcImageTag: ""
 rootUser: occitan
 rootPassword: occitan-dev   # dev only, overridden in prod via secret
 bucket: fondament-registry
