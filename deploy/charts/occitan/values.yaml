@@ -123,7 +123,7 @@ corrier:
 # ─── Charradissa ─────────────────────────────────────────────────────────────
 charradissa:
   image: ghcr.io/miegjorn/charradissa
-  imageTag: sha-b5a7325 # CI writes sha-<sha> here on every main push
+  imageTag: sha-707f9b2 # CI writes sha-<sha> here on every main push
   replicas: 1
   port: 8448
   # Matrix room ID for the shared approval room. Agents publish to
