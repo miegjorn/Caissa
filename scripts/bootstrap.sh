@@ -163,7 +163,8 @@ green "Root app applied — ArgoCD will now sync occitan + guilhem from git"
 
 # ─── ArgoCD admin password ───────────────────────────────────────────────────
 echo ""
-echo "ArgoCD initial admin password: ${ARGOCD_PASSWORD:-run: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d}"
+# Do not print the password itself (it would land in terminal scrollback and CI logs); print how to fetch it.
+echo "ArgoCD initial admin password: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d"
 echo "ArgoCD UI:  https://localhost:8080  (after: kubectl port-forward svc/argocd-server -n argocd 8080:443)"
 echo ""
 green "Bootstrap complete. Occitan cluster '${CLUSTER_NAME}' is ready."

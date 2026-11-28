@@ -32,8 +32,9 @@ UNSEAL=$(kubectl exec -n "$OB_NS" "$OBPOD" -- cat /bao/data/.unseal-key 2>/dev/n
 TOKEN=$(kubectl exec -n "$OB_NS" "$OBPOD" -- cat /bao/data/.root-token 2>/dev/null) \
   || { echo "error: /bao/data/.root-token not found — has OpenBao been initialised?" >&2; exit 1; }
 
-echo "  unseal-key: len=${#UNSEAL} prefix=${UNSEAL:0:8}…"
-echo "  root-token: len=${#TOKEN} prefix=${TOKEN:0:8}…"
+# Lengths only: never print any part of a secret (logs and terminal scrollback outlive this run).
+echo "  unseal-key: read (len=${#UNSEAL})"
+echo "  root-token: read (len=${#TOKEN})"
 
 echo "=== patching openbao k8s Secret in namespaces: ${NAMESPACES[*]} ==="
 for ns in "${NAMESPACES[@]}"; do
