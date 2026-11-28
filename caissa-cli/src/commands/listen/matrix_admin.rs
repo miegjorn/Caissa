@@ -117,8 +117,7 @@ pub(crate) async fn post_signal_to(
         }],
     };
 
-    reqwest::Client::new()
-        .post(format!("{}/signals", state.farga_url))
+    caissa_core::farga_auth::authorize(reqwest::Client::new().post(format!("{}/signals", state.farga_url)))
         .json(&payload)
         .send()
         .await?

@@ -74,7 +74,7 @@ async fn poll_once(
     farga_url: &str,
 ) -> anyhow::Result<()> {
     let url = format!("{}/kv/schedule", farga_url.trim_end_matches('/'));
-    let resp = client.get(&url).send().await?;
+    let resp = caissa_core::farga_auth::authorize(client.get(&url)).send().await?;
 
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(()); // no schedule entries exist yet -- nothing due
@@ -112,7 +112,7 @@ async fn poll_once(
         }
 
         let delete_url = format!("{}/kv/schedule/{}", farga_url.trim_end_matches('/'), entry.key);
-        if let Err(e) = client.delete(&delete_url).send().await {
+        if let Err(e) = caissa_core::farga_auth::authorize(client.delete(&delete_url)).send().await {
             tracing::warn!("tick-poller: delete of fired entry {} failed (non-fatal): {}", entry.key, e);
         }
 

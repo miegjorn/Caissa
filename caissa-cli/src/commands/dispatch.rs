@@ -467,6 +467,7 @@ async fn create_agent_job(
             }),
             ..Default::default()
         },
+        farga_auth_env_var(),
     ];
 
     let job = build_job(&job_name, domain, facet, session_id, namespace, image, env);
@@ -476,6 +477,24 @@ async fn create_agent_job(
         .map_err(|e| anyhow::anyhow!("k8s job create failed: {}", e))?;
 
     Ok(job_name)
+}
+
+/// `FARGA_AUTH_TOKEN` from the minter-written Secret (Farga#19, Caissa#80).
+/// `optional`: the Job must still start while Farga runs with `FARGA_AUTH_MODE=off`
+/// or before the minter has populated the Secret in this namespace.
+fn farga_auth_env_var() -> EnvVar {
+    EnvVar {
+        name: caissa_core::farga_auth::ENV_TOKEN.into(),
+        value_from: Some(EnvVarSource {
+            secret_key_ref: Some(SecretKeySelector {
+                name: Some(caissa_core::farga_auth::SECRET_NAME.into()),
+                key: caissa_core::farga_auth::SECRET_KEY.into(),
+                optional: Some(true),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 fn env_val(name: &str, value: &str) -> EnvVar {
@@ -964,5 +983,16 @@ mod tests {
         let specs = list_specs();
         assert!(!specs.contains("meditation-moderator"));
         assert!(specs.contains("axiom-evaluator"));
+    }
+
+    #[test]
+    fn farga_auth_env_var_is_an_optional_secret_ref_never_a_literal() {
+        let e = farga_auth_env_var();
+        assert_eq!(e.name, "FARGA_AUTH_TOKEN");
+        assert!(e.value.is_none(), "the token must come from a Secret, never a literal env value");
+        let r = e.value_from.unwrap().secret_key_ref.unwrap();
+        assert_eq!(r.name.as_deref(), Some("farga-write-token"));
+        assert_eq!(r.key, "token");
+        assert_eq!(r.optional, Some(true), "a missing Secret must not stop the Job from starting");
     }
 }

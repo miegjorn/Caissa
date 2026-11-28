@@ -23,6 +23,7 @@
 #   DOMAIN              Domain name for Signal source tag (task mode)
 #   FACET               Facet name for Signal source tag (task mode)
 #   ANTHROPIC_API_KEY   Required by claude
+#   FARGA_AUTH_TOKEN    Optional Farga write token (sent as a bearer on Farga writes and the farga MCP).
 #   MODEL_ENDPOINT_ALLOWLIST  Comma-separated hosts (or parent domains) the non-Claude
 #                       shim may call. Default: api.x.ai, api.openai.com,
 #                       generativelanguage.googleapis.com, dashscope.aliyuncs.com.
@@ -71,13 +72,23 @@ cat > /root/.claude/settings.json << 'EOF'
 }
 EOF
 
+# Farga write auth (Farga#19, Caissa#80): when FARGA_AUTH_TOKEN is set, the farga MCP entry sends
+# it as a bearer. The config references ${FARGA_AUTH_TOKEN} (single-quoted here so the shell does
+# NOT expand it) and Claude Code expands it from the environment, so the secret never lands in
+# this file. Unset => no header (an unset reference would make Claude fail to parse the config).
+FARGA_MCP_HEADERS=""
+if [ -n "${FARGA_AUTH_TOKEN:-}" ]; then
+  FARGA_MCP_HEADERS=',
+      "headers": { "Authorization": "Bearer ${FARGA_AUTH_TOKEN}" }'
+fi
+
 # Always write the MCP config — both modes need it.
 cat > /root/.claude/claude_desktop_config.json << EOF
 {
   "mcpServers": {
     "farga": {
       "type": "http",
-      "url": "${FARGA_MCP_URL}"
+      "url": "${FARGA_MCP_URL}"${FARGA_MCP_HEADERS}
     },
     "dispatcher": {
       "type": "http",
@@ -187,10 +198,14 @@ payload = json.dumps({
     }]
 }).encode('utf-8')
 
+farga_headers = {'Content-Type': 'application/json'}
+if os.environ.get('FARGA_AUTH_TOKEN', '').strip():
+    farga_headers['Authorization'] = 'Bearer ' + os.environ['FARGA_AUTH_TOKEN'].strip()
+
 req = urllib.request.Request(
     farga_url + '/signals',
     data=payload,
-    headers={'Content-Type': 'application/json'},
+    headers=farga_headers,
     method='POST'
 )
 try:

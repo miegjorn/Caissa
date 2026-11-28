@@ -64,8 +64,7 @@ impl SidecarReporter {
         }))?;
 
         let url = format!("{}/signals", self.farga_url);
-        self.client
-            .post(&url)
+        crate::farga_auth::authorize(self.client.post(&url))
             .json(&serde_json::json!({
                 "project": self.project,
                 "signals": [{

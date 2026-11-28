@@ -114,8 +114,7 @@ pub(crate) async fn ack_dispatch(state: &ListenState, component: &str, msg: &ser
             source: format!("{component}-dispatch-ack"),
         }],
     };
-    let result = reqwest::Client::new()
-        .post(format!("{}/signals", state.farga_url))
+    let result = caissa_core::farga_auth::authorize(reqwest::Client::new().post(format!("{}/signals", state.farga_url)))
         .json(&payload)
         .timeout(std::time::Duration::from_secs(5))
         .send()
@@ -240,7 +239,7 @@ pub(crate) fn parse_nervi_messages(resp: &serde_json::Value) -> Vec<serde_json::
 
 pub(crate) fn component_mcp_servers(state: &ListenState) -> serde_json::Value {
     let mut servers = serde_json::json!({
-        "farga":      { "type": "http", "url": state.farga_mcp_url },
+        "farga":      caissa_core::farga_auth::mcp_server(&state.farga_mcp_url),
         "dispatcher": { "type": "http", "url": state.dispatcher_mcp_url },
         "nervi":      { "type": "http", "url": state.nervi_mcp_url },
     });
