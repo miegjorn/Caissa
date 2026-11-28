@@ -28,7 +28,7 @@ gardian:
     enabled: false
     rootTokenPath: secret/occitan/gardian-root-token
     apiKeyPath: secret/occitan/gardian-api-key
-    field: value   # must match seed-secret.sh's default --field
+    field: value # must match seed-secret.sh's default --field
 # ─── OpenBao (secret backend Gardian fronts) ─────────────────────────────────
 openbao:
   enabled: true
@@ -59,7 +59,7 @@ corrier:
 # ─── Charradissa ─────────────────────────────────────────────────────────────
 charradissa:
   image: ghcr.io/miegjorn/charradissa
-  imageTag: sha-547de39 # CI writes sha-<sha> here on every main push
+  imageTag: sha-ff105b5 # CI writes sha-<sha> here on every main push
   replicas: 1
   port: 8448
   # Matrix room ID for the shared approval room. Agents publish to
