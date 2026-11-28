@@ -60,7 +60,8 @@ ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}'
 printf '%s' "$VALUE" | kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c \
   "BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN='$ROOT_TOKEN' bao kv put $MOUNT/$SECRET_PATH $FIELD=-" >/dev/null
 
-echo "✓ seeded $MOUNT/$SECRET_PATH (len=${#VALUE}, prefix=${VALUE:0:6}…)"
+# Length only: never print any part of the value.
+echo "✓ seeded $MOUNT/$SECRET_PATH (len=${#VALUE})"
 
 if [[ ${#RESTARTS[@]} -gt 0 ]]; then
   for r in "${RESTARTS[@]}"; do

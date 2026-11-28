@@ -52,6 +52,16 @@ while IFS= read -r img; do
 done <<<"$mi"
 if [ "$pin_fail" -eq 0 ]; then echo "ok: every rendered minio image is pinned"; else fail=1; fi
 
+step "no secret material is printed (chart shell blocks and scripts)"
+leak=0
+# chart templates must not echo the OpenBao init/unseal/root variables
+if grep -nE 'echo[^|>#]*\$\{?(ROOT|UNSEAL|INIT)\}?([^A-Za-z_]|$)' deploy/charts/*/templates/*.yaml | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'; then
+  echo "FAIL: a chart template echoes OpenBao init/unseal/root material (above)" >&2; leak=1; fi
+# scripts must not print any slice of a value (the \${VAR:0:N} prefix pattern)
+if grep -nE '\$\{[A-Za-z_]+:0:[0-9]+\}' scripts/*.sh | grep -v 'helm-check.sh'; then
+  echo "FAIL: a script prints a prefix of a value (above)" >&2; leak=1; fi
+if [ "$leak" -eq 0 ]; then echo "ok: no secret printing found"; else fail=1; fi
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)

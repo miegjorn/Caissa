@@ -99,7 +99,10 @@ green "pierre-luc user created"
 blue "Creating claude-session user..."
 CLAUDE_SESSION_TOKEN=$(register_user "claude-session" "$(openssl rand -hex 16)" "false")
 green "claude-session user created (save token for ~/.claude/secrets/occitan-matrix-claude-session.env)"
-echo "  MATRIX_ACCESS_TOKEN=${CLAUDE_SESSION_TOKEN}" > /tmp/claude-session-token.env
+# The token file must not be world-readable: remove any old (possibly 0644) file, create it 0600.
+rm -f /tmp/claude-session-token.env
+( umask 077; echo "  MATRIX_ACCESS_TOKEN=${CLAUDE_SESSION_TOKEN}" > /tmp/claude-session-token.env )
+chmod 600 /tmp/claude-session-token.env
 echo "  MATRIX_USER_ID=@claude-session:${SERVER_NAME}"
 
 # ─── Step 4: Create rooms ─────────────────────────────────────────────────────

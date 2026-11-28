@@ -105,8 +105,9 @@ data:
     $INIT
     EOF
         if [ -z "$UNSEAL" ] || [ -z "$ROOT" ]; then
-          echo "[openbao] ERROR: could not parse init output" >&2
-          echo "$INIT" >&2
+          # Never echo $INIT: it holds the unseal key and the root token, and pod logs are readable by
+          # anything with log access (and shipped by log collectors).
+          echo "[openbao] ERROR: could not parse init output (withheld: it contains the unseal key and root token)" >&2
           kill $BAO_PID; exit 1
         fi
         printf '%s' "$UNSEAL" > "$UNSEAL_FILE"
@@ -114,7 +115,8 @@ data:
         chmod 600 "$UNSEAL_FILE" "$TOKEN_FILE"
         echo "[openbao] keys written to PVC — run scripts/init-openbao.sh to sync k8s secret"
         bao operator unseal "$UNSEAL"
-        echo "[openbao] init + unseal complete. Root token: $ROOT"
+        # Do not print the root token: it is on the PVC ($TOKEN_FILE) and is synced by scripts/init-openbao.sh.
+        echo "[openbao] init + unseal complete"
       fi
     fi
 
