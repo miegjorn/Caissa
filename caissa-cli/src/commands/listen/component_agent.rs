@@ -623,6 +623,7 @@ mod nervi_poll_integration_tests {
             dream_matrix_room_id: String::new(),
             component_name: "nervi".into(),
             nats_url: String::new(),
+            turns: Default::default(),
         }
     }
 
@@ -788,6 +789,7 @@ mod dispatch_ack_tests {
             dream_matrix_room_id: String::new(),
             component_name: "nervi".into(),
             nats_url: String::new(),
+            turns: Default::default(),
         }
     }
 

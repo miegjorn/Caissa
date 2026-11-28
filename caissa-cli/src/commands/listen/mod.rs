@@ -48,6 +48,7 @@ mod agent_prompt;
 mod matrix_admin;
 mod component_agent;
 mod handoff;
+pub(crate) mod room_status;
 
 // Re-export submodule items so siblings resolve each other through `use super::*`.
 pub(crate) use cron_triggers::*;
@@ -93,6 +94,8 @@ pub(crate) struct ListenState {
     /// (see chat_loop::run_perceive_loop). Corrièr's own gateways connect to
     /// the same broker under the same env var.
     nats_url: String,
+    /// In-flight turn tracking behind `GET /room-status` (see room_status.rs).
+    turns: Arc<room_status::TurnTracker>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +125,19 @@ pub(crate) struct SignalItem {
     source: String,
 }
 
+/// The HTTP surface of `caissa listen`.
+fn app(state: Arc<ListenState>) -> Router {
+    Router::new()
+        .route("/trigger/backlog-review", post(handle_backlog_review))
+        .route("/trigger/dispatch", post(handle_dispatch))
+        .route("/trigger/intake", post(handle_intake))
+        .route("/trigger/scan", post(handle_scan))
+        // Stuck-turn probe for the SRE watchdog (watch.rs); see room_status.rs.
+        .route("/room-status", axum::routing::get(room_status::handle_room_status))
+        .route("/health", axum::routing::get(|| async { "ok" }))
+        .with_state(state)
+}
+
 pub async fn run(port: u16) -> anyhow::Result<()> {
     let config = load_config()?;
 
@@ -145,6 +161,7 @@ pub async fn run(port: u16) -> anyhow::Result<()> {
         dream_matrix_room_id: std::env::var("DREAM_MATRIX_ROOM_ID").unwrap_or_default(),
         nats_url: std::env::var("NATS_URL")
             .unwrap_or_else(|_| "nats://nervi-nats.occitan-system.svc.cluster.local:4222".into()),
+        turns: Arc::new(room_status::TurnTracker::default()),
     });
 
     tokio::spawn(run_nervi_loop_if_component(Arc::clone(&state)));
@@ -156,13 +173,7 @@ pub async fn run(port: u16) -> anyhow::Result<()> {
     // an external CronWorkflow HTTP hit; sre-alert is now purely reactive, delivered
     // the instant the SRE watchdog detects an anomaly (Task 4), not on any poll
     // cadence. backlog-review/intake/scan are unaffected -- explicitly out of scope.
-    let app = Router::new()
-        .route("/trigger/backlog-review", post(handle_backlog_review))
-        .route("/trigger/dispatch", post(handle_dispatch))
-        .route("/trigger/intake", post(handle_intake))
-        .route("/trigger/scan", post(handle_scan))
-        .route("/health", axum::routing::get(|| async { "ok" }))
-        .with_state(state);
+    let app = app(state);
 
     let addr = format!("0.0.0.0:{}", port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;

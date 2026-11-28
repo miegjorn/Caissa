@@ -172,6 +172,7 @@ async fn handle_dispatch_order(
         "Dispatch order from {} (risk class {}): {}",
         dispatched_by, risk_class, task
     );
+    let _turn = state.turns.begin("dispatch");
     crate::commands::listen::run_single_turn(state, &system_prompt, &content).await?;
     Ok(())
 }
@@ -366,6 +367,7 @@ async fn handle_chat_message(
         format!("{}\n\n{}", turn_block, msg.content)
     };
 
+    let _turn = state.turns.begin(&msg.conversation_id);
     let reply_text = crate::commands::listen::run_single_turn(state, &system_prompt, &content).await?;
 
     let reply = ChatReply {
