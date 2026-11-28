@@ -1,6 +1,7 @@
 # Farga write token: deploy-time minting (Option C)
 
-**Status:** implemented across several PRs, not yet deployed or verified on a cluster. Tracking issue: Caissa#80.
+**Status:** implemented across several PRs, not yet deployed or verified on a cluster. Re-checked against Farga's `/auth/status`
+implementation and README (Farga#29) in Caissa#94. Tracking issue: Caissa#80.
 Related: miegjorn/Farga#19 (authentication), Farga#24 (`FARGA_WRITE_TOKEN_PREVIOUS`), Gardian#30/#31/#32,
 miegjorn/nervi#20 and #9 (the consumers that triggered this), Caissa#77 and #76.
 
@@ -44,7 +45,7 @@ Caissa minter (CronJob farga-token-minter, caissa mint-token)  ── the only h
 | Secret name / key | `farga-write-token` / `token`; `previous` during a rotation overlap |
 | Env var in consumers | `FARGA_AUTH_TOKEN` (`secretKeyRef`, **`optional: true`**) |
 | Farga's env | `FARGA_AUTH_MODE=off\|enforce`, `FARGA_WRITE_TOKEN`, `FARGA_WRITE_TOKEN_PREVIOUS` (Farga#24) |
-| Header | `Authorization: Bearer <token>` on Farga write routes; `/mcp` only for `tools/call` of a non-read tool |
+| Header | `Authorization: Bearer <token>` on Farga write routes; `/mcp` only for `tools/call` of a non-read tool. A rejected `/mcp` write is a plain HTTP `401` (not a JSON-RPC error object), so MCP clients must be configured to send the header, which the agents' MCP configs do |
 | Gardian identity | `occitan/farga-writer`, resolves only `farga_write` (Gardian#31) |
 
 `optional: true` means a pod starts whether or not the Secret exists, so wiring consumers is safe before the
@@ -93,17 +94,40 @@ Each step is independently reversible; stop and verify between steps.
    Verify (no values printed): `kubectl get secret farga-write-token -n <ns> -o jsonpath='{.data}' | jq 'keys'` in
    `agents`, `occitan-system`, `nervi` shows `["token"]`.
 6. **Restart consumers and Farga** so the env is resolved at pod start (Farga stays `off`, so it still accepts everything).
-7. **Verify callers actually send the bearer** before enforcing. Once Farga#27 lands (it comes after Farga#24), Farga in
-   `off` mode exposes `GET /auth/status`: the mode, `would_reject_total` and capped per-path counts (never the token), plus a
-   rate-limited warning that logs only method and path. Watch `would_reject_total` stay at zero over a window that covers
-   every writer (including the daily/scheduled ones), then enforce. Until #27 lands this step is not observable, so the first
-   signal of a caller missing the header is a 401 after enforcing (rollback below).
+   Farga must come up with `FARGA_WRITE_TOKEN` set: that is what makes its `off`-mode counter check the token's validity and
+   not only its presence (see step 7).
+7. **Verify callers actually send a valid bearer** before enforcing, using Farga's `off`-mode counter (Farga#27, merged in
+   Farga#29). In `off` mode Farga blocks nothing but counts the writes `enforce` *would* reject, and logs them at most once a
+   minute per `METHOD route` (method and route template only, never token material). Read it from inside the cluster:
+   ```bash
+   kubectl exec -n <ns> <any pod with curl> -- curl -s http://farga.occitan-system.svc.cluster.local:7500/auth/status
+   ```
+   `GET /auth/status` is unauthenticated and read-only (`/health` is unchanged). Response:
+   `{"mode":"off","check":"presence","would_reject_total":0,"mcp_uninspected_total":0,"by_route":{},"max_tracked_routes":64}`
+
+   | Field | Meaning for the roll-out |
+   |---|---|
+   | `mode` | `off` or `enforce`. In `enforce`, `would_reject_total` stays 0 (real 401s happen instead) |
+   | `check` | `"token"` when Farga also has a current `FARGA_WRITE_TOKEN[_FILE]`: validity is checked, so a caller with a **wrong or stale** token is counted. `"presence"` otherwise: only a missing/empty bearer is counted. **Require `"token"`** (step 6) |
+   | `would_reject_total` | writes that `enforce` would have rejected (non-GET/HEAD/OPTIONS requests, plus `/mcp` `tools/call` of a non-read tool). Must stay **0** |
+   | `by_route` | which `METHOD route` are affected, using route *templates* (e.g. `PUT /kv/*path`); capped at 64 keys, the rest sum under `other`. Says *what* is unauthenticated, not *which pod* |
+   | `mcp_uninspected_total` | unauthenticated `/mcp` writes whose body was **not inspected** (no `Content-Length`, or over 2 MiB). They are passed through and are **not** in `would_reject_total`. A non-zero value means "not yet proven": do not enforce on it |
+   | `max_tracked_routes` | the cap on `by_route` |
+
+   **Exit condition for step 8:** `check` is `"token"`, and both `would_reject_total` and `mcp_uninspected_total` stay `0`
+   over a window that covers every writer, including the slow ones: the scheduled `ingest` CronJobs, self-scheduled ticks (the
+   `curl -X PUT .../kv/schedule/...` re-arms) and anything triggered by a human. (The minter itself does not write to Farga.) Because `by_route` only names a route, tie any non-zero route back to a caller with
+   the call-site table above (for example `PUT /kv/*path` is an agent's scheduled-tick `curl`, `POST /signals` is a reporter
+   or ack). The counter resets when Farga restarts, so do not restart it during the window.
 8. **Enforce**: set `farga.authMode: enforce`, sync. Watch for 401s on writes.
    **Rollback:** set `farga.authMode: off`, sync. Nothing else needs to change.
 
 ## Rotation
 
-Uses Farga's two-token overlap (Farga#24: `FARGA_WRITE_TOKEN_PREVIOUS`):
+Uses Farga's two-token overlap (Farga#24: `FARGA_WRITE_TOKEN_PREVIOUS`). Farga accepts the current and the previous token, ignores
+`PREVIOUS` when it is blank or equal to the current one, never enables enforcement on it alone, and returns the same `401` whichever
+token was presented, so nothing reveals which one matched. (Farga also supports `_FILE` variants of both variables; the chart uses
+the env form, which is read at startup, hence the restarts below.)
 
 1. Seed the new value at the same OpenBao path (Gardian reads it on every resolve; nothing is cached).
 2. Run the minter (`kubectl create job ... --from=cronjob/farga-token-minter`). Each namespace's Secret becomes
@@ -145,7 +169,8 @@ harmless self-heal (for example if a Secret was deleted).
   its database. So an absent optional Secret cannot silently leave writes open: the pod fails to start instead. Consequence for
   the roll-out: do not set `farga.authMode: enforce` before step 5 has populated the Secret, or Farga will crash-loop (rollback:
   set it back to `off`).
-- **Pending: Farga#27 (`GET /auth/status`, the `off`-mode counter)** lands after Farga#24. Until then step 7 cannot be verified
-  from Farga's side. The route name and fields above are as described by the Farga session, not yet verified against the
-  implementation; re-check this section when #27 merges.
+- **Farga#27 is implemented (Farga#29); this doc was re-checked against its README (Caissa#94).** Limits that remain:
+  the counter attributes by `METHOD route` only, not by pod; a non-zero `mcp_uninspected_total` blocks the "proven" claim until
+  those bodies are understood; and the counts reset on a Farga restart. Farga's rollout order in its own README matches the
+  one above.
 - Minter image tag is `latest` (matches the tick-poller convention); it must contain `caissa mint-token` (PR #82).
