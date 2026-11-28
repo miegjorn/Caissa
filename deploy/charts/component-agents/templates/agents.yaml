@@ -58,7 +58,7 @@ spec:
       initContainers:
         # Pull GitHub/GitLab tokens from OpenBao so the agent can use git/gh.
         - name: fetch-tokens
-          image: openbao/openbao:latest
+          image: {{ $.Values.openbaoImage }}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -214,7 +214,7 @@ spec:
           restartPolicy: OnFailure
           initContainers:
             - name: fetch-tokens
-              image: openbao/openbao:latest
+              image: {{ $.Values.openbaoImage }}
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c"]
               args:
@@ -386,7 +386,7 @@ spec:
           {{- end }}
           initContainers:
             - name: fetch-tokens
-              image: openbao/openbao:latest
+              image: {{ $.Values.openbaoImage }}
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c"]
               args:

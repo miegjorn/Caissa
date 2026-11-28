@@ -530,10 +530,15 @@ EOF
 echo "tokens + git creds written to /creds"
 "#;
 
+/// OpenBao image providing the `bao` CLI for the `fetch-tokens` initContainer of dispatched Jobs. Pinned:
+/// `latest` is not reproducible and the OpenBao server image fails to start on it. Keep in step with
+/// `openbaoImage` in the guilhem/component-agents charts and `openbao.image` in the occitan chart.
+const OPENBAO_IMAGE: &str = "openbao/openbao:2.3.1";
+
 fn fetch_tokens_init_container() -> Container {
     Container {
         name: "fetch-tokens".into(),
-        image: Some("openbao/openbao:latest".into()),
+        image: Some(OPENBAO_IMAGE.into()),
         image_pull_policy: Some("IfNotPresent".into()),
         command: Some(vec!["/bin/sh".into(), "-c".into()]),
         args: Some(vec![FETCH_TOKENS_SCRIPT.into()]),
@@ -888,7 +893,8 @@ mod tests {
         let init_containers = pod_spec.init_containers.expect("init_containers must be set");
         assert_eq!(init_containers.len(), 1);
         assert_eq!(init_containers[0].name, "fetch-tokens");
-        assert_eq!(init_containers[0].image.as_deref(), Some("openbao/openbao:latest"));
+        assert_eq!(init_containers[0].image.as_deref(), Some("openbao/openbao:2.3.1"));
+        assert!(!OPENBAO_IMAGE.ends_with(":latest"), "the OpenBao image must stay pinned");
 
         let volumes = pod_spec.volumes.expect("volumes must be set");
         assert!(volumes.iter().any(|v| v.name == "creds"), "expected a 'creds' volume");

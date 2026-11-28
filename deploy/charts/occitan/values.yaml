@@ -67,7 +67,9 @@ gardian:
 # ─── OpenBao (secret backend Gardian fronts) ─────────────────────────────────
 openbao:
   enabled: true
-  image: openbao/openbao:latest
+  # Pinned: `latest` fails to start ("unknown storage type file"); 2.3.1 is the verified version. The same
+  # image provides the `bao` CLI for the init containers/CronJobs that use `.Values.openbao.image`.
+  image: openbao/openbao:2.3.1
   storage: 1Gi
 # ─── Farga ───────────────────────────────────────────────────────────────────
 farga:

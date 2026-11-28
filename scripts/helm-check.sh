@@ -82,6 +82,19 @@ empty="$(helm template ci deploy/charts/occitan --set gardian.networkPolicy.enab
 if grep -q "ingress: \[\]" <<<"$empty" && ! grep -v '^[[:space:]]*#' <<<"$empty" | grep -q "from:"; then echo "ok: an empty allow-list denies all ingress (never a bare from:)"
 else echo "FAIL: an empty allow-list does not render deny-all" >&2; fail=1; fi
 
+step "OpenBao images must be pinned to a version (never :latest or untagged)"
+unpinned=0
+for args in "deploy/charts/occitan" "deploy/charts/occitan --set gardian.tokenStore.enabled=true --set gardian.adminSecrets.enabled=true --set fargaWriteToken.enabled=true" \
+            "deploy/charts/guilhem" "deploy/charts/component-agents" "deploy/charts/dispatcher"; do
+  # shellcheck disable=SC2086
+  imgs="$(helm template ci $args | grep -oE 'image: "?[^" ]*openbao/openbao[^" ]*' | sed -E 's/image: "?//' | sort -u || true)"
+  while IFS= read -r img; do
+    [ -z "$img" ] && continue
+    if ! grep -qE ':[0-9]+\.[0-9]+\.[0-9]+$' <<<"$img"; then echo "FAIL: unpinned OpenBao image '$img' rendered by: $args" >&2; unpinned=1; fi
+  done <<<"$imgs"
+done
+if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"; else fail=1; fi
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)
