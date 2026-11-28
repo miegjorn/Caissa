@@ -41,6 +41,17 @@ check_chart deploy/charts/occitan --set gardian.tokenStore.enabled=true
 check_chart deploy/charts/occitan --set gardian.tokenStore.enabled=true --set gardian.adminSecrets.enabled=true \
   --set fargaWriteToken.enabled=true --set authentik.enabled=true
 
+step "minio images must be pinned (never :latest or untagged); the official images are gone (Caissa#96)"
+mi="$(helm template ci deploy/charts/minio | grep -oE 'image: "?[^" ]+' | sed -E 's/image: "?//' | sort -u || true)"
+pin_fail=0
+while IFS= read -r img; do
+  [ -z "$img" ] && continue
+  if grep -q '@sha256:[0-9a-f]\{16,\}' <<<"$img"; then continue; fi          # digest pin
+  if grep -qE ':[A-Za-z0-9._-]+$' <<<"${img##*/}" && ! grep -qE ':latest$' <<<"$img"; then continue; fi   # explicit non-latest tag
+  echo "FAIL: minio chart renders an unpinned image '$img'" >&2; pin_fail=1
+done <<<"$mi"
+if [ "$pin_fail" -eq 0 ]; then echo "ok: every rendered minio image is pinned"; else fail=1; fi
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)
