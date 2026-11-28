@@ -781,3 +781,31 @@ async fn publish_build_failure_dispatch(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod room_status_contract_tests {
+    use super::*;
+    use crate::commands::listen::room_status::TurnTracker;
+
+    /// `caissa listen`'s `/room-status` output must deserialize with the
+    /// watchdog's own response structs, and a turn past the stuck threshold
+    /// must surface through them.
+    #[test]
+    fn listen_room_status_output_parses_in_the_watchdog_and_flags_a_stuck_turn() {
+        let tracker = std::sync::Arc::new(TurnTracker::default());
+        let _stuck = tracker.begin_at(
+            "!stuck:x",
+            std::time::Instant::now() - std::time::Duration::from_secs(ROOM_STATUS_STUCK_THRESHOLD_SECS + 10),
+        );
+        let _fine = tracker.begin("!fine:x");
+
+        let json = serde_json::to_string(&tracker.snapshot()).unwrap();
+        let parsed: RoomStatusResponse = serde_json::from_str(&json).expect("watchdog must parse listen's /room-status body");
+
+        let stuck: Vec<_> = parsed.rooms.iter()
+            .filter(|r| r.processing_secs.is_some_and(|s| s >= ROOM_STATUS_STUCK_THRESHOLD_SECS))
+            .map(|r| r.room_id.as_str())
+            .collect();
+        assert_eq!(stuck, vec!["!stuck:x"]);
+    }
+}
