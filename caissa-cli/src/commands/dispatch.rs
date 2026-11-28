@@ -372,6 +372,7 @@ async fn call_tool(state: &DispatchState, name: &str, args: &Value) -> anyhow::R
 
 // ── k8s Job creation ──────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 async fn create_agent_job(
     client: &Client,
     domain: &str,
@@ -606,178 +607,6 @@ fn build_job(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_job_sets_ghcr_pull_secret() {
-        let job = build_job(
-            "agent-charradissa-infra-abc123",
-            "charradissa",
-            "infra",
-            "session-1",
-            "agents",
-            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
-            vec![],
-        );
-
-        let pod_spec = job.spec.unwrap().template.spec.unwrap();
-        let secrets = pod_spec.image_pull_secrets.expect("image_pull_secrets must be set");
-        assert_eq!(secrets.len(), 1);
-        assert_eq!(secrets[0].name.as_deref(), Some("ghcr-creds"));
-    }
-
-    #[test]
-    fn build_job_uses_the_given_image() {
-        let job = build_job(
-            "agent-gardian-developer-abc123",
-            "gardian",
-            "developer",
-            "session-2",
-            "agents",
-            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
-            vec![],
-        );
-
-        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
-        assert_eq!(container.image.as_deref(), Some("ghcr.io/miegjorn/caissa-sandbox:guilhem"));
-    }
-
-    #[test]
-    fn build_job_always_pulls_the_agent_image() {
-        let job = build_job(
-            "agent-amassada-developer-xyz789",
-            "amassada",
-            "developer",
-            "session-5",
-            "agents",
-            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
-            vec![],
-        );
-
-        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
-        assert_eq!(
-            container.image_pull_policy.as_deref(),
-            Some("Always"),
-            "AGENT_IMAGE is a floating tag — IfNotPresent (the k8s default for non-':latest' tags) would cache stale content forever"
-        );
-    }
-
-    #[test]
-    fn build_job_includes_credential_init_container() {
-        let job = build_job(
-            "agent-amassada-developer-abc123",
-            "amassada",
-            "developer",
-            "session-3",
-            "agents",
-            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
-            vec![],
-        );
-
-        let pod_spec = job.spec.unwrap().template.spec.unwrap();
-        let init_containers = pod_spec.init_containers.expect("init_containers must be set");
-        assert_eq!(init_containers.len(), 1);
-        assert_eq!(init_containers[0].name, "fetch-tokens");
-        assert_eq!(init_containers[0].image.as_deref(), Some("openbao/openbao:latest"));
-
-        let volumes = pod_spec.volumes.expect("volumes must be set");
-        assert!(volumes.iter().any(|v| v.name == "creds"), "expected a 'creds' volume");
-
-        let agent_container = &pod_spec.containers[0];
-        let mounts = agent_container.volume_mounts.as_ref().expect("agent container must mount creds");
-        assert!(mounts.iter().any(|m| m.name == "creds" && m.mount_path == "/creds"));
-    }
-
-    #[test]
-    fn build_job_init_container_reads_openbao_token_secret() {
-        let job = build_job(
-            "agent-farga-developer-def456",
-            "farga",
-            "developer",
-            "session-4",
-            "agents",
-            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
-            vec![],
-        );
-
-        let pod_spec = job.spec.unwrap().template.spec.unwrap();
-        let init_container = &pod_spec.init_containers.unwrap()[0];
-        let env = init_container.env.as_ref().expect("init container must have env");
-        let bao_token = env.iter().find(|e| e.name == "BAO_TOKEN").expect("BAO_TOKEN env var must be set");
-        let secret_ref = bao_token.value_from.as_ref().unwrap().secret_key_ref.as_ref().unwrap();
-        assert_eq!(secret_ref.name.as_deref(), Some("openbao"));
-        assert_eq!(secret_ref.key, "token");
-    }
-
-    #[test]
-    fn build_job_env_includes_assignment_reply_subject() {
-        let env = vec![
-            env_val("DOMAIN", "farga"),
-            env_val("ASSIGNMENT_REPLY_SUBJECT", "occitan.assignment.assign-abc123.reply"),
-        ];
-        let job = build_job(
-            "agent-farga-developer-abc123",
-            "farga",
-            "developer",
-            "session-1",
-            "agents",
-            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
-            env,
-        );
-        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
-        let env = container.env.as_ref().unwrap();
-        let subject_env = env.iter().find(|e| e.name == "ASSIGNMENT_REPLY_SUBJECT").expect("must be set");
-        assert_eq!(subject_env.value.as_deref(), Some("occitan.assignment.assign-abc123.reply"));
-    }
-
-    #[test]
-    fn build_job_env_includes_nervi_mcp_url() {
-        let env = vec![
-            env_val("DOMAIN", "farga"),
-            env_val("ASSIGNMENT_REPLY_SUBJECT", "occitan.assignment.assign-abc123.reply"),
-            env_val("NERVI_MCP_URL", "http://nervi.occitan-system.svc.cluster.local:8080/mcp"),
-        ];
-        let job = build_job(
-            "agent-farga-developer-abc123",
-            "farga",
-            "developer",
-            "session-1",
-            "agents",
-            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
-            env,
-        );
-        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
-        let env = container.env.as_ref().unwrap();
-        let nervi_env = env.iter().find(|e| e.name == "NERVI_MCP_URL").expect("must be set");
-        assert_eq!(nervi_env.value.as_deref(), Some("http://nervi.occitan-system.svc.cluster.local:8080/mcp"));
-    }
-
-    #[test]
-    fn tool_list_no_longer_offers_the_retired_meditation_moderator_facet() {
-        let tools = tool_list();
-        let facet_desc = tools["tools"][0]["inputSchema"]["properties"]["facet"]["description"]
-            .as_str()
-            .unwrap();
-        assert!(!facet_desc.contains("meditation-moderator"));
-        assert!(facet_desc.contains("axiom-evaluator"));
-
-        let context_desc = tools["tools"][0]["inputSchema"]["properties"]["context"]["description"]
-            .as_str()
-            .unwrap();
-        assert!(!context_desc.contains("meditation-moderator"));
-        assert!(context_desc.contains("axiom-evaluator->axiom-evaluator.yaml"));
-    }
-
-    #[test]
-    fn list_specs_no_longer_lists_the_retired_meditation_moderator_facet() {
-        let specs = list_specs();
-        assert!(!specs.contains("meditation-moderator"));
-        assert!(specs.contains("axiom-evaluator"));
-    }
-}
-
 // ── Assignment result read ────────────────────────────────────────────────────
 
 async fn check_assignment_result(
@@ -964,4 +793,176 @@ pub async fn run(port: u16) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_job_sets_ghcr_pull_secret() {
+        let job = build_job(
+            "agent-charradissa-infra-abc123",
+            "charradissa",
+            "infra",
+            "session-1",
+            "agents",
+            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
+            vec![],
+        );
+
+        let pod_spec = job.spec.unwrap().template.spec.unwrap();
+        let secrets = pod_spec.image_pull_secrets.expect("image_pull_secrets must be set");
+        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets[0].name.as_deref(), Some("ghcr-creds"));
+    }
+
+    #[test]
+    fn build_job_uses_the_given_image() {
+        let job = build_job(
+            "agent-gardian-developer-abc123",
+            "gardian",
+            "developer",
+            "session-2",
+            "agents",
+            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
+            vec![],
+        );
+
+        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
+        assert_eq!(container.image.as_deref(), Some("ghcr.io/miegjorn/caissa-sandbox:guilhem"));
+    }
+
+    #[test]
+    fn build_job_always_pulls_the_agent_image() {
+        let job = build_job(
+            "agent-amassada-developer-xyz789",
+            "amassada",
+            "developer",
+            "session-5",
+            "agents",
+            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
+            vec![],
+        );
+
+        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
+        assert_eq!(
+            container.image_pull_policy.as_deref(),
+            Some("Always"),
+            "AGENT_IMAGE is a floating tag — IfNotPresent (the k8s default for non-':latest' tags) would cache stale content forever"
+        );
+    }
+
+    #[test]
+    fn build_job_includes_credential_init_container() {
+        let job = build_job(
+            "agent-amassada-developer-abc123",
+            "amassada",
+            "developer",
+            "session-3",
+            "agents",
+            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
+            vec![],
+        );
+
+        let pod_spec = job.spec.unwrap().template.spec.unwrap();
+        let init_containers = pod_spec.init_containers.expect("init_containers must be set");
+        assert_eq!(init_containers.len(), 1);
+        assert_eq!(init_containers[0].name, "fetch-tokens");
+        assert_eq!(init_containers[0].image.as_deref(), Some("openbao/openbao:latest"));
+
+        let volumes = pod_spec.volumes.expect("volumes must be set");
+        assert!(volumes.iter().any(|v| v.name == "creds"), "expected a 'creds' volume");
+
+        let agent_container = &pod_spec.containers[0];
+        let mounts = agent_container.volume_mounts.as_ref().expect("agent container must mount creds");
+        assert!(mounts.iter().any(|m| m.name == "creds" && m.mount_path == "/creds"));
+    }
+
+    #[test]
+    fn build_job_init_container_reads_openbao_token_secret() {
+        let job = build_job(
+            "agent-farga-developer-def456",
+            "farga",
+            "developer",
+            "session-4",
+            "agents",
+            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
+            vec![],
+        );
+
+        let pod_spec = job.spec.unwrap().template.spec.unwrap();
+        let init_container = &pod_spec.init_containers.unwrap()[0];
+        let env = init_container.env.as_ref().expect("init container must have env");
+        let bao_token = env.iter().find(|e| e.name == "BAO_TOKEN").expect("BAO_TOKEN env var must be set");
+        let secret_ref = bao_token.value_from.as_ref().unwrap().secret_key_ref.as_ref().unwrap();
+        assert_eq!(secret_ref.name.as_deref(), Some("openbao"));
+        assert_eq!(secret_ref.key, "token");
+    }
+
+    #[test]
+    fn build_job_env_includes_assignment_reply_subject() {
+        let env = vec![
+            env_val("DOMAIN", "farga"),
+            env_val("ASSIGNMENT_REPLY_SUBJECT", "occitan.assignment.assign-abc123.reply"),
+        ];
+        let job = build_job(
+            "agent-farga-developer-abc123",
+            "farga",
+            "developer",
+            "session-1",
+            "agents",
+            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
+            env,
+        );
+        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
+        let env = container.env.as_ref().unwrap();
+        let subject_env = env.iter().find(|e| e.name == "ASSIGNMENT_REPLY_SUBJECT").expect("must be set");
+        assert_eq!(subject_env.value.as_deref(), Some("occitan.assignment.assign-abc123.reply"));
+    }
+
+    #[test]
+    fn build_job_env_includes_nervi_mcp_url() {
+        let env = vec![
+            env_val("DOMAIN", "farga"),
+            env_val("ASSIGNMENT_REPLY_SUBJECT", "occitan.assignment.assign-abc123.reply"),
+            env_val("NERVI_MCP_URL", "http://nervi.occitan-system.svc.cluster.local:8080/mcp"),
+        ];
+        let job = build_job(
+            "agent-farga-developer-abc123",
+            "farga",
+            "developer",
+            "session-1",
+            "agents",
+            "ghcr.io/miegjorn/caissa-sandbox:guilhem",
+            env,
+        );
+        let container = &job.spec.unwrap().template.spec.unwrap().containers[0];
+        let env = container.env.as_ref().unwrap();
+        let nervi_env = env.iter().find(|e| e.name == "NERVI_MCP_URL").expect("must be set");
+        assert_eq!(nervi_env.value.as_deref(), Some("http://nervi.occitan-system.svc.cluster.local:8080/mcp"));
+    }
+
+    #[test]
+    fn tool_list_no_longer_offers_the_retired_meditation_moderator_facet() {
+        let tools = tool_list();
+        let facet_desc = tools["tools"][0]["inputSchema"]["properties"]["facet"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(!facet_desc.contains("meditation-moderator"));
+        assert!(facet_desc.contains("axiom-evaluator"));
+
+        let context_desc = tools["tools"][0]["inputSchema"]["properties"]["context"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(!context_desc.contains("meditation-moderator"));
+        assert!(context_desc.contains("axiom-evaluator->axiom-evaluator.yaml"));
+    }
+
+    #[test]
+    fn list_specs_no_longer_lists_the_retired_meditation_moderator_facet() {
+        let specs = list_specs();
+        assert!(!specs.contains("meditation-moderator"));
+        assert!(specs.contains("axiom-evaluator"));
+    }
 }

@@ -319,7 +319,6 @@ pub(crate) fn farga_link(state: &ListenState, session_id: &str) -> String {
 #[cfg(test)]
 mod handoff_helper_tests {
     use super::*;
-    use crate::commands::listen::*;
 
     #[test]
     fn parse_job_id_extracts_from_dispatcher_text() {

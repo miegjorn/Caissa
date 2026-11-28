@@ -1,35 +1,35 @@
-/// Agent pod daemon — HTTP listener plus a Nervi-driven perceive loop.
-///
-/// `/trigger/chronicle`, `/trigger/sre-alert`, `/trigger/dream`, and
-/// `/trigger/mission-pulse` are gone: chronicle/dream/mission-pulse are now
-/// self-paced (tick-poller, Task 2/6), delivered as `Tick` messages on this
-/// pod's perceive loop; sre-alert is now purely reactive, delivered the
-/// instant the SRE watchdog detects an anomaly (Task 4), never on a poll
-/// cadence. See `chat_loop.rs`.
-///
-/// `POST /trigger/backlog-review` — CronWorkflow-triggered (weekly). Guilhem
-/// reads open GitHub issues across miegjorn repos, synthesizes a backlog review,
-/// writes it to Farga, and optionally posts a summary to Matrix.
-///
-/// `GET /health` — liveness probe; returns `200 ok`.
-///
-/// Chat turns no longer arrive over HTTP. `chat_loop::run_perceive_loop`
-/// (spawned below, alongside the HTTP server) continuously consumes this
-/// component's Nervi inbound chat subject (`corrier_core::consume_inbound`)
-/// -- every room this component is in, one subscription -- builds fresh
-/// context from Farga for each message (no SDK `resume()`, no per-room child
-/// process, no in-memory session map), and publishes the reply to Nervi's
-/// outbound side (`corrier_core::publish_outbound`). Corrièr's write gateway
-/// delivers it to Matrix; this pod never touches a Matrix credential. The
-/// same loop also perceives dispatch orders (`occitan.dispatch.<component>`),
-/// self-scheduled ticks (`occitan.tick.<component>.*`), and (guilhem only)
-/// reactive SRE alerts (`occitan.sre.alerts`) -- see `chat_loop.rs`. This
-/// replaces the former `agent-sidecar.js` child-process-per-room model and
-/// its `/matrix/reply`, `/turn`, and `/room-status` HTTP routes entirely.
-///
-/// Token usage is proportional to actual events for chronicle triggers; chat
-/// turns cost tokens per message (no idle-session cost, since there is no
-/// idle session).
+//! Agent pod daemon — HTTP listener plus a Nervi-driven perceive loop.
+//!
+//! `/trigger/chronicle`, `/trigger/sre-alert`, `/trigger/dream`, and
+//! `/trigger/mission-pulse` are gone: chronicle/dream/mission-pulse are now
+//! self-paced (tick-poller, Task 2/6), delivered as `Tick` messages on this
+//! pod's perceive loop; sre-alert is now purely reactive, delivered the
+//! instant the SRE watchdog detects an anomaly (Task 4), never on a poll
+//! cadence. See `chat_loop.rs`.
+//!
+//! `POST /trigger/backlog-review` — CronWorkflow-triggered (weekly). Guilhem
+//! reads open GitHub issues across miegjorn repos, synthesizes a backlog review,
+//! writes it to Farga, and optionally posts a summary to Matrix.
+//!
+//! `GET /health` — liveness probe; returns `200 ok`.
+//!
+//! Chat turns no longer arrive over HTTP. `chat_loop::run_perceive_loop`
+//! (spawned below, alongside the HTTP server) continuously consumes this
+//! component's Nervi inbound chat subject (`corrier_core::consume_inbound`)
+//! -- every room this component is in, one subscription -- builds fresh
+//! context from Farga for each message (no SDK `resume()`, no per-room child
+//! process, no in-memory session map), and publishes the reply to Nervi's
+//! outbound side (`corrier_core::publish_outbound`). Corrièr's write gateway
+//! delivers it to Matrix; this pod never touches a Matrix credential. The
+//! same loop also perceives dispatch orders (`occitan.dispatch.<component>`),
+//! self-scheduled ticks (`occitan.tick.<component>.*`), and (guilhem only)
+//! reactive SRE alerts (`occitan.sre.alerts`) -- see `chat_loop.rs`. This
+//! replaces the former `agent-sidecar.js` child-process-per-room model and
+//! its `/matrix/reply`, `/turn`, and `/room-status` HTTP routes entirely.
+//!
+//! Token usage is proportional to actual events for chronicle triggers; chat
+//! turns cost tokens per message (no idle-session cost, since there is no
+//! idle session).
 
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
 use serde::{Deserialize, Serialize};
@@ -197,6 +197,7 @@ pub struct MatrixHistoryEntry {
 // ── Matrix reply ──────────────────────────────────────────────────────────────
 
 #[derive(Serialize)]
+#[allow(dead_code)] // response type kept for the /matrix/reply route's wire shape; currently unconstructed
 pub struct MatrixReplyResp {
     pub text: String,
 }

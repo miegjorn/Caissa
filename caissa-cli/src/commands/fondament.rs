@@ -1,8 +1,8 @@
-/// Fondament registry operations — publish definition YAMLs to MinIO/S3.
-///
-/// Storage layout in the `fondament-registry` bucket:
-///   {namespace}/{name}/{version}.yaml  — immutable definition
-///   {namespace}/{name}/latest          — plain-text latest version string
+//! Fondament registry operations — publish definition YAMLs to MinIO/S3.
+//!
+//! Storage layout in the `fondament-registry` bucket:
+//!   {namespace}/{name}/{version}.yaml  — immutable definition
+//!   {namespace}/{name}/latest          — plain-text latest version string
 
 use aws_credential_types::Credentials;
 use aws_sdk_s3::{config::Region, primitives::ByteStream};

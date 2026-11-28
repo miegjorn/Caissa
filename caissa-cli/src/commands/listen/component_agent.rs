@@ -139,87 +139,6 @@ pub(crate) fn parse_nervi_messages(resp: &serde_json::Value) -> Vec<serde_json::
     Vec::new()
 }
 
-#[cfg(test)]
-mod nervi_message_parsing_tests {
-    use super::*;
-    use crate::commands::listen::*;
-
-    /// Captured live against a real nervi_subscribe call through nervi-mcp —
-    /// this is the actual response shape, not an assumed one.
-    fn real_response_with_one_message() -> serde_json::Value {
-        serde_json::json!({
-            "result": {
-                "content": [{
-                    "type": "text",
-                    "text": "{\n  \"subject\": \"occitan.test.parsecheck\",\n  \"consumer_name\": \"test-parsecheck-consumer\",\n  \"count\": 1,\n  \"messages\": [\n    {\n      \"sequence\": 48,\n      \"subject\": \"occitan.test.parsecheck\",\n      \"qualifier\": \"info\",\n      \"payload\": \"{\\\"hello\\\":\\\"world\\\"}\",\n      \"timestamp\": \"2026-07-04T05:33:51Z\"\n    }\n  ]\n}"
-                }],
-                "structuredContent": {
-                    "subject": "occitan.test.parsecheck",
-                    "consumer_name": "test-parsecheck-consumer",
-                    "count": 1,
-                    "messages": [{
-                        "sequence": 48,
-                        "subject": "occitan.test.parsecheck",
-                        "qualifier": "info",
-                        "payload": "{\"hello\":\"world\"}",
-                        "timestamp": "2026-07-04T05:33:51Z"
-                    }]
-                }
-            },
-            "jsonrpc": "2.0",
-            "id": 1
-        })
-    }
-
-    #[test]
-    fn parses_structured_content_messages() {
-        let resp = real_response_with_one_message();
-        let msgs = parse_nervi_messages(&resp);
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0]["sequence"], 48);
-        assert_eq!(msgs[0]["payload"], "{\"hello\":\"world\"}");
-    }
-
-    #[test]
-    fn falls_back_to_text_content_when_structured_content_absent() {
-        let mut resp = real_response_with_one_message();
-        resp.as_object_mut().unwrap().get_mut("result").unwrap()
-            .as_object_mut().unwrap().remove("structuredContent");
-        let msgs = parse_nervi_messages(&resp);
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0]["sequence"], 48);
-    }
-
-    #[test]
-    fn empty_messages_array_returns_empty_vec() {
-        let resp = serde_json::json!({
-            "result": {"structuredContent": {"count": 0, "messages": []}}
-        });
-        assert!(parse_nervi_messages(&resp).is_empty());
-    }
-
-    #[test]
-    fn malformed_response_returns_empty_vec_not_panic() {
-        let resp = serde_json::json!({"unexpected": "shape"});
-        assert!(parse_nervi_messages(&resp).is_empty());
-    }
-
-    #[test]
-    fn regression_bare_array_in_text_is_no_longer_the_only_supported_shape() {
-        // The pre-fix code assumed `text` was directly a JSON array. That shape
-        // never actually occurs from nervi-mcp, but keep supporting it as a
-        // back-compat fallback rather than silently dropping it.
-        let resp = serde_json::json!({
-            "result": {
-                "content": [{"type": "text", "text": "[{\"sequence\": 1}]"}]
-            }
-        });
-        let msgs = parse_nervi_messages(&resp);
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0]["sequence"], 1);
-    }
-}
-
 pub(crate) fn component_mcp_servers(state: &ListenState) -> serde_json::Value {
     let mut servers = serde_json::json!({
         "farga":      { "type": "http", "url": state.farga_mcp_url },
@@ -497,4 +416,84 @@ Your written response IS the summary — recorded to Farga automatically.
         project = project,
         payload = payload,
     )
+}
+
+#[cfg(test)]
+mod nervi_message_parsing_tests {
+    use super::*;
+
+    /// Captured live against a real nervi_subscribe call through nervi-mcp —
+    /// this is the actual response shape, not an assumed one.
+    fn real_response_with_one_message() -> serde_json::Value {
+        serde_json::json!({
+            "result": {
+                "content": [{
+                    "type": "text",
+                    "text": "{\n  \"subject\": \"occitan.test.parsecheck\",\n  \"consumer_name\": \"test-parsecheck-consumer\",\n  \"count\": 1,\n  \"messages\": [\n    {\n      \"sequence\": 48,\n      \"subject\": \"occitan.test.parsecheck\",\n      \"qualifier\": \"info\",\n      \"payload\": \"{\\\"hello\\\":\\\"world\\\"}\",\n      \"timestamp\": \"2026-07-04T05:33:51Z\"\n    }\n  ]\n}"
+                }],
+                "structuredContent": {
+                    "subject": "occitan.test.parsecheck",
+                    "consumer_name": "test-parsecheck-consumer",
+                    "count": 1,
+                    "messages": [{
+                        "sequence": 48,
+                        "subject": "occitan.test.parsecheck",
+                        "qualifier": "info",
+                        "payload": "{\"hello\":\"world\"}",
+                        "timestamp": "2026-07-04T05:33:51Z"
+                    }]
+                }
+            },
+            "jsonrpc": "2.0",
+            "id": 1
+        })
+    }
+
+    #[test]
+    fn parses_structured_content_messages() {
+        let resp = real_response_with_one_message();
+        let msgs = parse_nervi_messages(&resp);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["sequence"], 48);
+        assert_eq!(msgs[0]["payload"], "{\"hello\":\"world\"}");
+    }
+
+    #[test]
+    fn falls_back_to_text_content_when_structured_content_absent() {
+        let mut resp = real_response_with_one_message();
+        resp.as_object_mut().unwrap().get_mut("result").unwrap()
+            .as_object_mut().unwrap().remove("structuredContent");
+        let msgs = parse_nervi_messages(&resp);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["sequence"], 48);
+    }
+
+    #[test]
+    fn empty_messages_array_returns_empty_vec() {
+        let resp = serde_json::json!({
+            "result": {"structuredContent": {"count": 0, "messages": []}}
+        });
+        assert!(parse_nervi_messages(&resp).is_empty());
+    }
+
+    #[test]
+    fn malformed_response_returns_empty_vec_not_panic() {
+        let resp = serde_json::json!({"unexpected": "shape"});
+        assert!(parse_nervi_messages(&resp).is_empty());
+    }
+
+    #[test]
+    fn regression_bare_array_in_text_is_no_longer_the_only_supported_shape() {
+        // The pre-fix code assumed `text` was directly a JSON array. That shape
+        // never actually occurs from nervi-mcp, but keep supporting it as a
+        // back-compat fallback rather than silently dropping it.
+        let resp = serde_json::json!({
+            "result": {
+                "content": [{"type": "text", "text": "[{\"sequence\": 1}]"}]
+            }
+        });
+        let msgs = parse_nervi_messages(&resp);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["sequence"], 1);
+    }
 }
