@@ -93,8 +93,11 @@ Each step is independently reversible; stop and verify between steps.
    Verify (no values printed): `kubectl get secret farga-write-token -n <ns> -o jsonpath='{.data}' | jq 'keys'` in
    `agents`, `occitan-system`, `nervi` shows `["token"]`.
 6. **Restart consumers and Farga** so the env is resolved at pod start (Farga stays `off`, so it still accepts everything).
-7. **Verify callers actually send the bearer** before enforcing (see "Open items": Farga needs an `off`-mode "would reject"
-   log/metric for this to be observable).
+7. **Verify callers actually send the bearer** before enforcing. Once Farga#27 lands (it comes after Farga#24), Farga in
+   `off` mode exposes `GET /auth/status`: the mode, `would_reject_total` and capped per-path counts (never the token), plus a
+   rate-limited warning that logs only method and path. Watch `would_reject_total` stay at zero over a window that covers
+   every writer (including the daily/scheduled ones), then enforce. Until #27 lands this step is not observable, so the first
+   signal of a caller missing the header is a 401 after enforcing (rollback below).
 8. **Enforce**: set `farga.authMode: enforce`, sync. Watch for 401s on writes.
    **Rollback:** set `farga.authMode: off`, sync. Nothing else needs to change.
 
@@ -137,8 +140,12 @@ harmless self-heal (for example if a Secret was deleted).
 - **Not verified on a real cluster or Gardian.** The minter is tested against a mock Gardian and an in-memory store; the real
   Kubernetes store (get + server-side apply) and the RBAC have not been exercised. First deploy: run the job once and inspect
   all three Secrets.
-- **Farga: fail closed on a missing token.** If `FARGA_AUTH_MODE=enforce` but `FARGA_WRITE_TOKEN` is unset (Secret absent,
-  optional ref), Farga should refuse to start (or reject all writes) rather than accept everything. To be confirmed by the Farga session.
-- **Farga: an `off`-mode shadow check** (log or counter of writes that would be rejected) would make step 7 observable;
-  without it, the first real signal that a caller is missing the header is a 401 after enforcing.
+- **Farga fails closed on a missing token (confirmed by the Farga session).** With `FARGA_AUTH_MODE=enforce` and no
+  `FARGA_WRITE_TOKEN` (or `_FILE`), an empty token, an unreadable file or an invalid mode, Farga aborts at startup, before it opens
+  its database. So an absent optional Secret cannot silently leave writes open: the pod fails to start instead. Consequence for
+  the roll-out: do not set `farga.authMode: enforce` before step 5 has populated the Secret, or Farga will crash-loop (rollback:
+  set it back to `off`).
+- **Pending: Farga#27 (`GET /auth/status`, the `off`-mode counter)** lands after Farga#24. Until then step 7 cannot be verified
+  from Farga's side. The route name and fields above are as described by the Farga session, not yet verified against the
+  implementation; re-check this section when #27 merges.
 - Minter image tag is `latest` (matches the tick-poller convention); it must contain `caissa mint-token` (PR #82).
