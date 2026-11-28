@@ -101,5 +101,8 @@ if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-t
 step "verify-gardian-networkpolicy.sh decision logic (stubbed kubectl, offline)"
 if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardian-networkpolicy test" >&2; fail=1; fi
 
+step "verify-farga-token-secrets.sh never prints a secret (stubbed kubectl, offline)"
+if ! scripts/test-verify-farga-token-secrets.sh; then echo "FAIL: verify-farga-token-secrets test" >&2; fail=1; fi
+
 if [ "$fail" -ne 0 ]; then echo; echo "helm-check: FAILED" >&2; exit 1; fi
 echo; echo "helm-check: all good"
