@@ -30,6 +30,14 @@ spec:
               value: "nats://nervi-nats.occitan-system.svc.cluster.local:4222"
             - name: FARGA_URL
               value: "http://farga.occitan-system.svc.cluster.local:7500"
+            - name: FARGA_AUTH_TOKEN
+              # Written by the deploy-time minter (caissa mint-token, Caissa#80). Optional: absent
+              # while Farga runs FARGA_AUTH_MODE=off, so the pod starts either way.
+              valueFrom:
+                secretKeyRef:
+                  name: farga-write-token
+                  key: token
+                  optional: true
           resources:
             requests:
               cpu: 50m

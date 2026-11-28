@@ -120,6 +120,14 @@ spec:
           env:
             - name: FARGA_URL
               value: {{ $.Values.farga.url | quote }}
+            - name: FARGA_AUTH_TOKEN
+              # Written by the deploy-time minter (caissa mint-token, Caissa#80). Optional: absent
+              # while Farga runs FARGA_AUTH_MODE=off, so the pod starts either way.
+              valueFrom:
+                secretKeyRef:
+                  name: farga-write-token
+                  key: token
+                  optional: true
             - name: FARGA_PROJECT
               value: {{ .name | quote }}
             - name: FONDAMENT_URL
@@ -412,6 +420,14 @@ spec:
               env:
                 - name: FARGA_URL
                   value: {{ $.Values.farga.url | quote }}
+                - name: FARGA_AUTH_TOKEN
+                  # Written by the deploy-time minter (caissa mint-token, Caissa#80). Optional: absent
+                  # while Farga runs FARGA_AUTH_MODE=off, so the pod starts either way.
+                  valueFrom:
+                    secretKeyRef:
+                      name: farga-write-token
+                      key: token
+                      optional: true
                 - name: FARGA_PROJECT
                   value: {{ .name | quote }}
                 - name: ANTHROPIC_API_KEY

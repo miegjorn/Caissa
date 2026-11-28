@@ -41,6 +41,9 @@ farga:
   replicas: 1
   port: 7500
   storage: 5Gi
+  # Farga write authentication (Farga#19): off | enforce. Keep "off" until the minter has written
+  # the farga-write-token Secret and callers send the bearer; roll back by setting it to off.
+  authMode: "off"
   env:
     FARGA_PORT: "7500"
     FARGA_DB: /data/farga.db
@@ -49,6 +52,32 @@ farga:
 tickPoller:
   image: ghcr.io/miegjorn/caissa
   imageTag: latest # CI writes sha-<sha> here on every main push, matching guilhem's own imageTag convention
+# ─── Farga write token minter (Caissa#80, Option C) ──────────────────────────
+# A CronJob that runs `caissa mint-token`: it walks Gardian's credential chain and writes ONLY the
+# resolved farga_write secret into the Secret `farga-write-token` (key `token`, plus `previous`
+# during a rotation) in each consumer namespace. Consumers read it with an optional secretKeyRef.
+# OFF by default. Requires gardian.adminSecrets.enabled (the minter holds GARDIAN_ROOT_TOKEN and
+# GARDIAN_API_KEY; no consumer ever mounts them) and the farga_api_token seeded in OpenBao.
+# Runbook and rollout: docs/proposals/farga-write-token.md
+fargaWriteToken:
+  enabled: false
+  image: ghcr.io/miegjorn/caissa
+  imageTag: latest
+  # Daily self-heal: a re-run with an unchanged value rewrites nothing. After re-seeding the secret
+  # for a rotation, trigger it now: kubectl create job -n occitan-system --from=cronjob/farga-token-minter mint-now
+  schedule: "17 3 * * *"
+  gardianUrl: http://gardian.occitan-system.svc.cluster.local:7400
+  # End of a rotation overlap window: set true, sync, run the job once, then set it back to false.
+  # (Drops the `previous` key; Farga must then be restarted to stop accepting the old value.)
+  clearPrevious: false
+  # Scoped Gardian identity that can resolve only farga_write.
+  address: occitan/farga-writer
+  # Namespaces whose workloads read the Secret. `nervi` is created by the nervi app, not this chart;
+  # its namespace must exist before this chart syncs the RoleBinding there (or drop it from the list).
+  namespaces:
+    - agents
+    - occitan-system
+    - nervi
 # ─── Corrièr ──────────────────────────────────────────────────────────────────
 # Matrix Application Service registration -- as_token/hs_token live in the
 # 'corrier-as-tokens' k8s secret (agents namespace), read directly by the

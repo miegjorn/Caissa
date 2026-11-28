@@ -95,6 +95,14 @@ spec:
                   key: as-token
             - name: FARGA_URL
               value: "http://farga:{{ .Values.farga.port }}"
+            - name: FARGA_AUTH_TOKEN
+              # Written by the deploy-time minter (caissa mint-token, Caissa#80). Optional: absent
+              # while Farga runs FARGA_AUTH_MODE=off, so the pod starts either way.
+              valueFrom:
+                secretKeyRef:
+                  name: farga-write-token
+                  key: token
+                  optional: true
             - name: APPROVAL_ROOM_ID
               value: {{ .Values.charradissa.approvalRoomId | default "" | quote }}
             {{- if .Values.kroki.enabled }}
