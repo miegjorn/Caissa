@@ -1,14 +1,14 @@
-/// Context ingestion pipeline — seeds Farga's role-scoped context graph for
-/// Occitan components.
-///
-/// For each component (or a specific one), fetches CLAUDE.md and README from
-/// GitHub, synthesizes an architecture summary via Claude, and writes typed
-/// context nodes to Farga:
-///   [<component>][codebase]     — codebase pointer (component-readable)
-///   [<component>][architecture] — synthesized architecture (architect-readable)
-///   [occitan][system-rationale] — stack-level rationale (org-readable)
-///
-/// Run manually or via the weekly ingestion CronJob in the component-agents chart.
+//! Context ingestion pipeline — seeds Farga's role-scoped context graph for
+//! Occitan components.
+//!
+//! For each component (or a specific one), fetches CLAUDE.md and README from
+//! GitHub, synthesizes an architecture summary via Claude, and writes typed
+//! context nodes to Farga:
+//!   [<component>][codebase]     — codebase pointer (component-readable)
+//!   [<component>][architecture] — synthesized architecture (architect-readable)
+//!   [occitan][system-rationale] — stack-level rationale (org-readable)
+//!
+//! Run manually or via the weekly ingestion CronJob in the component-agents chart.
 
 use caissa_core::config::load_config;
 use crate::commands::listen::ClaudeCommandExt;
@@ -236,6 +236,7 @@ async fn ingest_system_rationale(client: &reqwest::Client, farga_mcp_url: &str) 
     ).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write_context_node(
     client: &reqwest::Client,
     farga_mcp_url: &str,

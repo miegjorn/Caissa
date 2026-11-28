@@ -186,6 +186,7 @@ struct ConfigFile {
 /// Load CaissaConfig from the first file found:
 ///   1. ./caissa.toml
 ///   2. ~/.config/caissa/caissa.toml
+///
 /// Falls back to CaissaConfig::default() if neither exists.
 pub fn load_config() -> anyhow::Result<CaissaConfig> {
     let candidates: Vec<PathBuf> = vec![

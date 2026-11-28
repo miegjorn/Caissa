@@ -1,27 +1,27 @@
-/// GitHub → NATS bridge — polling variant (Occitan#36).
-///
-/// Polls the GitHub REST API for new/updated issues on tracked miegjorn/*
-/// repos and publishes each event to the OCCITAN JetStream stream under:
-///   occitan.github.issues.<component>
-/// where <component> is the lowercase repo name (e.g. "fondament", "caissa").
-///
-/// Runs as a long-running loop alongside the SRE watchdog sidecar in the
-/// Guilhem pod. No webhook, no new ingress — pure polling.
-///
-/// Configuration (env vars take precedence over caissa.toml defaults):
-///   GITHUB_TOKEN              — GitHub PAT; avoids the 60 req/h unauthenticated limit
-///   GITHUB_POLL_REPOS         — comma-separated owner/repo pairs
-///                               default: all 9 miegjorn/* component repos
-///   GITHUB_POLL_INTERVAL_SECS — poll interval in seconds (default: 300)
-///   NERVI_MCP_URL             — Nervi MCP HTTP endpoint for nervi_publish calls
-///
-/// State: last-polled timestamp tracked in memory per repo. On startup the
-/// "since" window opens GITHUB_POLL_INTERVAL_SECS seconds before now, so
-/// the first poll picks up recently-updated issues without replaying history.
-///
-/// Per-repo failures are logged and skipped — the loop continues for all
-/// other repos. GitHub rate-limit responses (429 / 403 + x-ratelimit-remaining)
-/// are respected with automatic back-off.
+//! GitHub → NATS bridge — polling variant (Occitan#36).
+//!
+//! Polls the GitHub REST API for new/updated issues on tracked miegjorn/*
+//! repos and publishes each event to the OCCITAN JetStream stream under:
+//!   occitan.github.issues.<component>
+//! where <component> is the lowercase repo name (e.g. "fondament", "caissa").
+//!
+//! Runs as a long-running loop alongside the SRE watchdog sidecar in the
+//! Guilhem pod. No webhook, no new ingress — pure polling.
+//!
+//! Configuration (env vars take precedence over caissa.toml defaults):
+//!   GITHUB_TOKEN              — GitHub PAT; avoids the 60 req/h unauthenticated limit
+//!   GITHUB_POLL_REPOS         — comma-separated owner/repo pairs
+//!                               default: all 9 miegjorn/* component repos
+//!   GITHUB_POLL_INTERVAL_SECS — poll interval in seconds (default: 300)
+//!   NERVI_MCP_URL             — Nervi MCP HTTP endpoint for nervi_publish calls
+//!
+//! State: last-polled timestamp tracked in memory per repo. On startup the
+//! "since" window opens GITHUB_POLL_INTERVAL_SECS seconds before now, so
+//! the first poll picks up recently-updated issues without replaying history.
+//!
+//! Per-repo failures are logged and skipped — the loop continues for all
+//! other repos. GitHub rate-limit responses (429 / 403 + x-ratelimit-remaining)
+//! are respected with automatic back-off.
 
 use caissa_core::config::load_config;
 use serde_json::{json, Value};

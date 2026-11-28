@@ -1,41 +1,41 @@
-/// SRE watchdog — Level 1, no-LLM health probe.
-///
-/// Runs a loop every WATCHDOG_INTERVAL_SECS (default 300) checking:
-///   - /health endpoints for Gardian, Farga, Charradissa, Guilhem, Dispatcher
-///   - Farga recent signals (at least one means the chronicle cron has run before)
-///   - /room-status on Guilhem + all component agents (see ROOM_STATUS_STUCK_THRESHOLD_SECS)
-///
-/// On any anomaly, writes a bug-signal to Farga (project: occitan, source: sre-watchdog)
-/// AND publishes structured alert to occitan.sre.alerts NATS subject via Nervi MCP so
-/// Guilhem's sre-alert trigger can read and dispatch without polling Farga.
-/// Exits only on fatal startup errors — probe failures are logged and signalled, not fatal.
-///
-/// All service URLs default to cluster-internal DNS and can be overridden via env vars:
-///   FARGA_URL, NERVI_MCP_URL, GARDIAN_URL, CHARRADISSA_URL, GUILHEM_URL, DISPATCHER_URL
-///   WATCHDOG_INTERVAL_SECS (default 300)
-///   WATCHDOG_PROJECT (default: occitan)
-///
-/// `/health` on these five is a stateless "ok" with zero per-room awareness —
-/// confirmed live (2026-07-04) that a hung (not crashed) agent-sidecar.js
-/// process holding a room's mutex forever is invisible to it. `/room-status`
-/// closes that gap: each Guilhem/component-agent pod reports per-room
-/// `processing_secs` (see `commands::listen::session_management::
-/// handle_room_status`), so the watchdog can catch a stuck turn even though
-/// the in-process SIDECAR_TURN_TIMEOUT (5 minutes, in `matrix_reply.rs`)
-/// should already have self-healed it by killing and respawning the sidecar.
-/// A room still reporting `processing_secs` past that timeout plus a grace
-/// margin means the self-heal itself didn't fire — worth paging on.
-///
-/// It also polls GitHub Actions for a `failure` conclusion on `main` for each
-/// tracked repo (see `BUILD_STATUS_REPOS`). Unlike the other checks, this one
-/// doesn't just log an anomaly for a human to notice later: it publishes a
-/// fix task straight to that repo's own `occitan.dispatch.<component>`
-/// subject, the same channel and payload shape Guilhem's own dispatch cycle
-/// uses (see `queue_triggers.rs`). The affected component agent picks it up
-/// on its own next poll and dispatches to its own developer specialist
-/// autonomously (class 1) — no Guilhem review round-trip for what's usually
-/// a mechanical, time-sensitive fix. Requires `GITHUB_TOKEN`/`GH_TOKEN`; if
-/// absent this check is skipped (logged once at startup), not fatal.
+//! SRE watchdog — Level 1, no-LLM health probe.
+//!
+//! Runs a loop every WATCHDOG_INTERVAL_SECS (default 300) checking:
+//!   - /health endpoints for Gardian, Farga, Charradissa, Guilhem, Dispatcher
+//!   - Farga recent signals (at least one means the chronicle cron has run before)
+//!   - /room-status on Guilhem + all component agents (see ROOM_STATUS_STUCK_THRESHOLD_SECS)
+//!
+//! On any anomaly, writes a bug-signal to Farga (project: occitan, source: sre-watchdog)
+//! AND publishes structured alert to occitan.sre.alerts NATS subject via Nervi MCP so
+//! Guilhem's sre-alert trigger can read and dispatch without polling Farga.
+//! Exits only on fatal startup errors — probe failures are logged and signalled, not fatal.
+//!
+//! All service URLs default to cluster-internal DNS and can be overridden via env vars:
+//!   FARGA_URL, NERVI_MCP_URL, GARDIAN_URL, CHARRADISSA_URL, GUILHEM_URL, DISPATCHER_URL
+//!   WATCHDOG_INTERVAL_SECS (default 300)
+//!   WATCHDOG_PROJECT (default: occitan)
+//!
+//! `/health` on these five is a stateless "ok" with zero per-room awareness —
+//! confirmed live (2026-07-04) that a hung (not crashed) agent-sidecar.js
+//! process holding a room's mutex forever is invisible to it. `/room-status`
+//! closes that gap: each Guilhem/component-agent pod reports per-room
+//! `processing_secs` (see `commands::listen::session_management::
+//! handle_room_status`), so the watchdog can catch a stuck turn even though
+//! the in-process SIDECAR_TURN_TIMEOUT (5 minutes, in `matrix_reply.rs`)
+//! should already have self-healed it by killing and respawning the sidecar.
+//! A room still reporting `processing_secs` past that timeout plus a grace
+//! margin means the self-heal itself didn't fire — worth paging on.
+//!
+//! It also polls GitHub Actions for a `failure` conclusion on `main` for each
+//! tracked repo (see `BUILD_STATUS_REPOS`). Unlike the other checks, this one
+//! doesn't just log an anomaly for a human to notice later: it publishes a
+//! fix task straight to that repo's own `occitan.dispatch.<component>`
+//! subject, the same channel and payload shape Guilhem's own dispatch cycle
+//! uses (see `queue_triggers.rs`). The affected component agent picks it up
+//! on its own next poll and dispatches to its own developer specialist
+//! autonomously (class 1) — no Guilhem review round-trip for what's usually
+//! a mechanical, time-sensitive fix. Requires `GITHUB_TOKEN`/`GH_TOKEN`; if
+//! absent this check is skipped (logged once at startup), not fatal.
 
 use caissa_core::config::load_config;
 use crate::commands::sync::repo_to_component;

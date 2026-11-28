@@ -14,30 +14,36 @@ pub struct RegexPiiProxy {
     patterns: Vec<(Regex, String)>, // (compiled pattern, placeholder prefix)
 }
 
+/// Compile the built-in pattern for `name`; `None` for unknown names (skipped).
+fn compile_named_pattern(name: &str) -> anyhow::Result<Option<(Regex, &'static str)>> {
+    Ok(Some(match name {
+        "email" => (
+            Regex::new(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")?,
+            "EMAIL",
+        ),
+        "phone" => (
+            Regex::new(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")?,
+            "PHONE",
+        ),
+        "ssn" => (
+            Regex::new(r"\b\d{3}-\d{2}-\d{4}\b")?,
+            "SSN",
+        ),
+        "credit_card" => (
+            Regex::new(r"\b(?:\d[ -]?){13,16}\b")?,
+            "CREDIT_CARD",
+        ),
+        _ => return Ok(None),
+    }))
+}
+
 impl RegexPiiProxy {
     pub fn new(named_patterns: &[String]) -> anyhow::Result<Self> {
         let mut patterns = Vec::new();
         for name in named_patterns {
-            let (re, prefix) = match name.as_str() {
-                "email" => (
-                    Regex::new(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")?,
-                    "EMAIL",
-                ),
-                "phone" => (
-                    Regex::new(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")?,
-                    "PHONE",
-                ),
-                "ssn" => (
-                    Regex::new(r"\b\d{3}-\d{2}-\d{4}\b")?,
-                    "SSN",
-                ),
-                "credit_card" => (
-                    Regex::new(r"\b(?:\d[ -]?){13,16}\b")?,
-                    "CREDIT_CARD",
-                ),
-                _ => continue,
-            };
-            patterns.push((re, prefix.into()));
+            if let Some((re, prefix)) = compile_named_pattern(name)? {
+                patterns.push((re, prefix.into()));
+            }
         }
         Ok(Self { patterns })
     }

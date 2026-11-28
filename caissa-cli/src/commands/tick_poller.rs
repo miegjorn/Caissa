@@ -26,6 +26,7 @@ use std::time::Duration;
 /// `component__skill` -- the flat key stored under Farga's `schedule`
 /// namespace (matches `routing.rs`'s convention of one flat namespace per
 /// concern, e.g. `/kv/routing/<room_id>`).
+#[allow(dead_code)] // key format is exercised by tests and documents the Farga schedule namespace
 fn schedule_kv_key(component: &str, skill: &str) -> String {
     format!("{}__{}", component, skill)
 }
