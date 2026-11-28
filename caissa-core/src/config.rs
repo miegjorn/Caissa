@@ -54,6 +54,12 @@ pub struct CaissaConfig {
     /// Dream requires sophisticated synthesis — defaults to Sonnet.
     #[serde(default = "default_dream_model")]
     pub dream_model: String,
+    /// Model used by `caissa ingest` to synthesize component architecture
+    /// summaries. Defaults to Haiku (cheap, one call per component). `grok*` /
+    /// `xai*` route through the xAI API (needs `XAI_API_KEY`), anything else
+    /// through the `claude` CLI. Override: `ingest_model = "..."` or `INGEST_MODEL`.
+    #[serde(default = "default_ingest_model")]
+    pub ingest_model: String,
     /// Amassada event bus URL. When set, matrix reply events are published there
     /// so WebSocket subscribers get cross-session visibility.
     #[serde(default = "default_amassada_url")]
@@ -115,6 +121,10 @@ fn default_matrix_model() -> String {
     "claude-sonnet-4-6".into()
 }
 
+fn default_ingest_model() -> String {
+    "claude-haiku-4-5-20251001".into()
+}
+
 fn default_dream_model() -> String {
     "claude-sonnet-4-6".to_string()
 }
@@ -146,6 +156,7 @@ impl Default for CaissaConfig {
             chronicle_model: default_chronicle_model(),
             matrix_model: default_matrix_model(),
             dream_model: default_dream_model(),
+            ingest_model: default_ingest_model(),
             amassada_url: default_amassada_url(),
             sre_health_timeout_secs: default_sre_health_timeout_secs(),
             sre_watchdog_interval_secs: default_sre_watchdog_interval_secs(),
@@ -222,10 +233,30 @@ pub fn load_config() -> anyhow::Result<CaissaConfig> {
     if let Ok(v) = std::env::var("MATRIX_MODEL")       { config.matrix_model = v; }
     if let Ok(v) = std::env::var("AMASSADA_URL")       { config.amassada_url = v; }
     if let Ok(v) = std::env::var("DREAM_MODEL")        { config.dream_model = v; }
+    if let Ok(v) = std::env::var("INGEST_MODEL")       { config.ingest_model = v; }
     Ok(config)
 }
 
 fn dirs_config_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join(".config").join("caissa").join("caissa.toml")
+}
+
+#[cfg(test)]
+mod ingest_model_tests {
+    use super::*;
+
+    #[test]
+    fn ingest_model_defaults_to_haiku() {
+        assert_eq!(CaissaConfig::default().ingest_model, "claude-haiku-4-5-20251001");
+    }
+
+    #[test]
+    fn ingest_model_is_optional_in_serialized_config() {
+        // A config written before ingest_model existed must still deserialize.
+        let mut v = serde_json::to_value(CaissaConfig::default()).unwrap();
+        v.as_object_mut().unwrap().remove("ingest_model");
+        let cfg: CaissaConfig = serde_json::from_value(v).unwrap();
+        assert_eq!(cfg.ingest_model, "claude-haiku-4-5-20251001");
+    }
 }
