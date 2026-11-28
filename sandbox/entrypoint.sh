@@ -23,6 +23,10 @@
 #   DOMAIN              Domain name for Signal source tag (task mode)
 #   FACET               Facet name for Signal source tag (task mode)
 #   ANTHROPIC_API_KEY   Required by claude
+#   MODEL_ENDPOINT_ALLOWLIST  Comma-separated hosts (or parent domains) the non-Claude
+#                       shim may call. Default: api.x.ai, api.openai.com,
+#                       generativelanguage.googleapis.com, dashscope.aliyuncs.com.
+#                       See validate-endpoint.py.
 
 # MODEL selects the LLM backend for model-agnostic complementary runs.
 # "claude*" (default) uses the claude CLI (full MCP/agentic loop).
@@ -139,11 +143,19 @@ if [ -n "${TASK:-}" ]; then
         _API_KEY="${OPENAI_API_KEY:-}"
         ;;
     esac
+    # SSRF guard (Caissa#63, Occitan#40): OPENAI_API_BASE is caller-influenced,
+    # so refuse private/loopback/cluster-internal/non-allowlisted endpoints
+    # before any request (and the bearer key) leaves the container. Override
+    # the allowlist with MODEL_ENDPOINT_ALLOWLIST (comma-separated hosts).
+    if ! python3 -I /usr/local/bin/validate-endpoint.py "${_API_BASE}/chat/completions"; then
+      echo "[agent] refusing to call model endpoint '${_API_BASE}' (see error above)" >&2
+      exit 1
+    fi
     echo "[agent] model $MODEL → $_API_BASE"
     SYSTEM=$(cat /workspace/CLAUDE.md 2>/dev/null | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))' || echo '""')
     USER=$(cat /tmp/agent-task.txt | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')
     MODEL_JSON=$(python3 -c 'import sys,json; print(json.dumps(sys.argv[1]))' "$MODEL")
-    OUTPUT=$(curl -s -H "Authorization: Bearer ${_API_KEY}" \
+    OUTPUT=$(curl -s --proto '=https' --max-redirs 0 -H "Authorization: Bearer ${_API_KEY}" \
       -H "Content-Type: application/json" \
       -d "{\"model\": $MODEL_JSON, \"messages\": [{\"role\":\"system\",\"content\":$SYSTEM},{\"role\":\"user\",\"content\":$USER}]}" \
       "${_API_BASE}/chat/completions" | python3 -c '

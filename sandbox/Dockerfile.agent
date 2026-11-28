@@ -100,6 +100,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 # the guilhem/component-agents chart wrappers that exec `caissa listen`/
 # `caissa ingest` directly, bypassing entrypoint.sh entirely.
 COPY mint-github-token.sh /usr/local/bin/mint-github-token.sh
+COPY validate-endpoint.py /usr/local/bin/validate-endpoint.py
+RUN chmod +x /usr/local/bin/validate-endpoint.py
 RUN chmod +x /usr/local/bin/mint-github-token.sh
 
 # Bake Fondament domain + role definitions into the image so agents can
