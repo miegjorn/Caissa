@@ -72,6 +72,10 @@ spec:
     spec:
       backoffLimit: 2
       template:
+        metadata:
+          labels:
+            # selected by the Gardian NetworkPolicy (gardian.networkPolicy.allowFrom)
+            app.kubernetes.io/name: farga-token-minter
         spec:
           serviceAccountName: farga-token-minter
           restartPolicy: Never

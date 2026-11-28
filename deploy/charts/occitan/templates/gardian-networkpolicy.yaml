@@ -1,0 +1,42 @@
+{{- if .Values.gardian.networkPolicy.enabled }}
+# Restricts INGRESS to Gardian's port to an explicit allow-list of (namespace, pod labels) pairs.
+# Not selected by this policy: egress (Gardian -> OpenBao/Authentik/DNS is unchanged), and kubelet
+# health probes (node-local traffic is allowed by NetworkPolicy implementations).
+# Requires a CNI that enforces NetworkPolicy; on one that does not, this object is silently ignored.
+# Runbook: docs/runbooks/gardian-network-policy.md
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gardian-ingress
+  namespace: occitan-system
+  labels:
+    {{- include "occitan.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "occitan.selectorLabels" (dict "component" "gardian" "context" .) | nindent 6 }}
+  policyTypes:
+    - Ingress
+  {{- if .Values.gardian.networkPolicy.allowFrom }}
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.gardian.port }}
+      from:
+        {{- range .Values.gardian.networkPolicy.allowFrom }}
+        {{- if not (and .namespace .podLabels) }}
+        {{- fail (printf "gardian.networkPolicy.allowFrom entry %q must set both namespace and podLabels (a whole-namespace allow would let agent pods in)" (.name | default "<unnamed>")) }}
+        {{- end }}
+        # {{ .name | default "unnamed" }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .podLabels | nindent 14 }}
+        {{- end }}
+  {{- else }}
+  # No allowed callers configured: deny ALL ingress (an empty list; a bare `from:` would allow everyone).
+  ingress: []
+  {{- end }}
+{{- end }}

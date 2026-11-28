@@ -62,6 +62,26 @@ if grep -nE '\$\{[A-Za-z_]+:0:[0-9]+\}' scripts/*.sh | grep -v 'helm-check.sh'; 
   echo "FAIL: a script prints a prefix of a value (above)" >&2; leak=1; fi
 if [ "$leak" -eq 0 ]; then echo "ok: no secret printing found"; else fail=1; fi
 
+step "Gardian NetworkPolicy (off by default; when on it must never fail open or admit a whole namespace)"
+check_chart deploy/charts/occitan --set gardian.networkPolicy.enabled=true
+if helm template ci deploy/charts/occitan | grep -q "kind: NetworkPolicy"; then
+  echo "FAIL: a NetworkPolicy is rendered with default values (it must be opt-in)" >&2; fail=1
+else echo "ok: no NetworkPolicy by default"; fi
+np="$(helm template ci deploy/charts/occitan --set gardian.networkPolicy.enabled=true | awk '/^kind: NetworkPolicy/{f=1} f&&/^---/{exit} f')"
+ns_n=$(grep -c "namespaceSelector:" <<<"$np" || true); pod_n=$(grep -c "podSelector:" <<<"$np" || true)
+# one podSelector for the policy target + one per allowed peer; every peer's namespaceSelector must be paired with its own
+if [ "$ns_n" -ge 1 ] && [ "$pod_n" -eq $((ns_n + 1)) ]; then echo "ok: every allowed peer pairs a namespace with pod labels ($ns_n peers)"
+else echo "FAIL: NetworkPolicy has $ns_n namespaceSelector(s) but $pod_n podSelector(s): a peer is not pod-scoped" >&2; fail=1; fi
+if grep -q "name: guilhem" <<<"$np" && ! grep -qE "^\s*- namespaceSelector: \{\}" <<<"$np"; then echo "ok: the Guilhem pod (watchdog) is allowed, no match-all namespace peer"
+else echo "FAIL: expected the guilhem pod peer and no match-all namespace peer" >&2; fail=1; fi
+out=$(helm template ci deploy/charts/occitan --set gardian.networkPolicy.enabled=true \
+  --set 'gardian.networkPolicy.allowFrom[0].name=whole-ns' --set 'gardian.networkPolicy.allowFrom[0].namespace=agents' 2>&1) && rc=0 || rc=$?
+if [ "$rc" -ne 0 ] && grep -q "must set both namespace and podLabels" <<<"$out"; then echo "ok: a whole-namespace allow entry is refused"
+else echo "FAIL: a whole-namespace allow entry was accepted" >&2; fail=1; fi
+empty="$(helm template ci deploy/charts/occitan --set gardian.networkPolicy.enabled=true --set 'gardian.networkPolicy.allowFrom=null' | awk '/^kind: NetworkPolicy/{f=1} f&&/^---/{exit} f')"
+if grep -q "ingress: \[\]" <<<"$empty" && ! grep -v '^[[:space:]]*#' <<<"$empty" | grep -q "from:"; then echo "ok: an empty allow-list denies all ingress (never a bare from:)"
+else echo "FAIL: an empty allow-list does not render deny-all" >&2; fail=1; fi
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)
@@ -77,6 +97,9 @@ fi
 
 step "setup-gardian-token-store.sh (stubbed kubectl/bao, offline)"
 if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-token-store test" >&2; fail=1; fi
+
+step "verify-gardian-networkpolicy.sh decision logic (stubbed kubectl, offline)"
+if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardian-networkpolicy test" >&2; fail=1; fi
 
 if [ "$fail" -ne 0 ]; then echo; echo "helm-check: FAILED" >&2; exit 1; fi
 echo; echo "helm-check: all good"

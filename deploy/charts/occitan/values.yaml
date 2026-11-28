@@ -29,6 +29,27 @@ gardian:
     rootTokenPath: secret/occitan/gardian-root-token
     apiKeyPath: secret/occitan/gardian-api-key
     field: value # must match seed-secret.sh's default --field
+  # Ingress restriction for Gardian (Caissa#76). OFF by default. Requires a CNI that ENFORCES
+  # NetworkPolicy (Calico, Cilium, ...); on one that does not, the object is silently ignored, so verify
+  # enforcement first: scripts/verify-gardian-networkpolicy.sh. Only the listed pods may connect to
+  # gardian:<port>; everything else is denied, including ALL agent pods (component agents, dispatched Jobs).
+  # NetworkPolicy is L3/L4: it cannot allow /health but deny /authorize for the same peer, so every entry
+  # below can reach every Gardian endpoint; keep the list minimal. Each entry selects pods by namespace
+  # AND labels (never a whole namespace: `agents` also holds agent pods). An empty list denies all ingress.
+  # Runbook: docs/runbooks/gardian-network-policy.md
+  networkPolicy:
+    enabled: false
+    allowFrom:
+      # The SRE watchdog is a container in the Guilhem pod and probes GET /health (watch.rs).
+      - name: sre-watchdog (guilhem pod)
+        namespace: agents
+        podLabels:
+          app.kubernetes.io/name: guilhem
+      # The deploy-time Farga write-token minter (fargaWriteToken.enabled): /auth, /tokens, /credentials/resolve.
+      - name: farga-token-minter
+        namespace: occitan-system
+        podLabels:
+          app.kubernetes.io/name: farga-token-minter
   # Persistent token store (GARDIAN_TOKEN_STORE=openbao, Caissa#77): RootTokens/AgentTokens survive a
   # Gardian restart and can be revoked (DELETE /tokens/:id); required for single-use ID tokens to be
   # effective. Also replaces the OpenBao ROOT token in Gardian's pod with a scoped token.
