@@ -113,6 +113,42 @@ enum Commands {
         #[arg(long)]
         component: Option<String>,
     },
+    /// Deploy-time minter for the Farga write secret (Caissa#80, Option C).
+    /// Walks Gardian's credential chain (/auth -> /tokens -> /credentials/resolve), writes ONLY the
+    /// resolved `farga_write` secret into a k8s Secret in each consumer namespace, and always
+    /// revokes its root token at the end. Reads GARDIAN_API_KEY and GARDIAN_ROOT_TOKEN from files
+    /// (never argv/env) and holds them for this run only; run it as the dedicated minter Job.
+    MintToken {
+        #[arg(long, env = "GARDIAN_URL", default_value = "http://gardian.occitan-system.svc.cluster.local:7400")]
+        gardian_url: String,
+        /// Scoped Gardian identity whose capability is resolved.
+        #[arg(long, default_value = "occitan/farga-writer")]
+        address: String,
+        #[arg(long, default_value = "farga_write")]
+        capability: String,
+        /// Credential key inside the resolved capability.
+        #[arg(long, default_value = "farga_api_token")]
+        credential_key: String,
+        #[arg(long, default_value = "farga-write-token")]
+        secret_name: String,
+        /// Consumer namespaces to write the Secret into (repeatable).
+        #[arg(long = "namespace", default_values_t = ["agents".to_string(), "occitan-system".to_string(), "nervi".to_string()])]
+        namespaces: Vec<String>,
+        /// File holding GARDIAN_API_KEY (accepted by POST /auth).
+        #[arg(long, default_value = "/admin/api-key")]
+        api_key_file: String,
+        /// File holding GARDIAN_ROOT_TOKEN (the root bearer gating POST/DELETE /tokens).
+        #[arg(long, default_value = "/admin/root-token")]
+        root_bearer_file: String,
+        /// Drop the `previous` key (end of a rotation overlap window).
+        #[arg(long)]
+        clear_previous: bool,
+        /// Attempts per Gardian call (transport errors and 5xx are retried with backoff).
+        #[arg(long, default_value_t = 4)]
+        attempts: u32,
+        #[arg(long, default_value_t = 2)]
+        backoff_secs: u64,
+    },
     /// Fondament registry operations.
     Fondament {
         #[command(subcommand)]
@@ -179,6 +215,16 @@ async fn main() -> anyhow::Result<()> {
         Commands::Sync => commands::sync::run().await,
         Commands::Ingest { component } => {
             commands::ingest::run(component.as_deref()).await
+        }
+        Commands::MintToken {
+            gardian_url, address, capability, credential_key, secret_name, namespaces,
+            api_key_file, root_bearer_file, clear_previous, attempts, backoff_secs,
+        } => {
+            let args = commands::mint_token::MintArgs {
+                gardian_url, address, capability, credential_key, secret_name, namespaces,
+                clear_previous, attempts, backoff: std::time::Duration::from_secs(backoff_secs),
+            };
+            commands::mint_token::run(args, &api_key_file, &root_bearer_file).await
         }
         Commands::Fondament { action } => match action {
             FondamentAction::Publish {

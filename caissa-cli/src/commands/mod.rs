@@ -4,6 +4,7 @@ pub mod fondament;
 pub mod handoff;
 pub mod ingest;
 pub mod listen;
+pub mod mint_token;
 pub mod push;
 pub mod report;
 pub mod sandbox;
