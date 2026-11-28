@@ -29,6 +29,20 @@ gardian:
     rootTokenPath: secret/occitan/gardian-root-token
     apiKeyPath: secret/occitan/gardian-api-key
     field: value # must match seed-secret.sh's default --field
+  # Persistent token store (GARDIAN_TOKEN_STORE=openbao, Caissa#77): RootTokens/AgentTokens survive a
+  # Gardian restart and can be revoked (DELETE /tokens/:id); required for single-use ID tokens to be
+  # effective. Also replaces the OpenBao ROOT token in Gardian's pod with a scoped token.
+  # OFF by default. Before enabling run scripts/setup-gardian-token-store.sh (creates the policies, the
+  # scoped token and the Secret below); otherwise Gardian's pod cannot start (Secret missing).
+  # Runbook and rollout order: docs/runbooks/gardian-token-store.md
+  tokenStore:
+    enabled: false
+    tokenSecret: gardian-bao-token # k8s Secret (key: token) created by the setup script
+    prefix: _gardian/tokens # GARDIAN_TOKEN_PREFIX; must match the policy the script renders
+    # Periodic tokens expire unless renewed within their period (768h); this CronJob renews weekly.
+    renew:
+      enabled: true
+      schedule: "23 4 * * 0"
 # ─── OpenBao (secret backend Gardian fronts) ─────────────────────────────────
 openbao:
   enabled: true

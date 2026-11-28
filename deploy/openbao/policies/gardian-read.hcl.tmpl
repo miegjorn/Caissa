@@ -1,0 +1,15 @@
+# Read-only grant for the secrets Gardian resolves on behalf of agents (separate from the token
+# store grant). Gardian reads `<mount>/data/<org>/...` and lists `<mount>/metadata/<org>/...`; it never
+# writes there. The mount and org are double-underscore placeholders, rendered by
+# scripts/setup-gardian-token-store.sh from BAO_MOUNT (default: secret) and GARDIAN_ORG (default: occitan).
+#
+# This also covers secret/occitan/gardian-root-token and gardian-api-key, which Gardian's own
+# fetch-admin-secrets initContainer reads (docs/runbooks/gardian-admin-secrets.md).
+
+path "__MOUNT__/data/__ORG__/*" {
+  capabilities = ["read"]
+}
+
+path "__MOUNT__/metadata/__ORG__/*" {
+  capabilities = ["read", "list"]
+}

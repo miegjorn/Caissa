@@ -12,6 +12,7 @@ on:
       - 'deploy/**'
       - 'docs/**'
       - 'scripts/helm-check.sh'
+      - 'scripts/*gardian-token-store.sh'
       - '.github/workflows/helm-check.yml'
 
 permissions:

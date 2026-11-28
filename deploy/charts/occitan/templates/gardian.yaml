@@ -73,7 +73,8 @@ spec:
             - name: BAO_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: openbao
+                  {{- /* scoped token when the token store is on (see docs/runbooks/gardian-token-store.md) */}}
+                  name: {{ ternary .Values.gardian.tokenStore.tokenSecret "openbao" .Values.gardian.tokenStore.enabled }}
                   key: token
           volumeMounts:
             - name: gardian-admin
@@ -111,8 +112,17 @@ spec:
             - name: BAO_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: openbao
+                  {{- /* Root token by default. With gardian.tokenStore.enabled this is the SCOPED token (token-store + read policies) so Gardian no longer holds root. */}}
+                  name: {{ ternary .Values.gardian.tokenStore.tokenSecret "openbao" .Values.gardian.tokenStore.enabled }}
                   key: token
+            {{- end }}
+            {{- if .Values.gardian.tokenStore.enabled }}
+            # Persistent, revocable tokens in OpenBao KV v2 instead of process memory. Gardian refuses
+            # to start if the store is unusable, and returns 503 (fail closed) if it becomes unreachable.
+            - name: GARDIAN_TOKEN_STORE
+              value: openbao
+            - name: GARDIAN_TOKEN_PREFIX
+              value: {{ .Values.gardian.tokenStore.prefix | quote }}
             {{- end }}
           {{- if or .Values.authentik.enabled .Values.gardian.adminSecrets.enabled }}
           volumeMounts:

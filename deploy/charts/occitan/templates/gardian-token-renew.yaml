@@ -1,0 +1,49 @@
+{{- if and .Values.gardian.tokenStore.enabled .Values.gardian.tokenStore.renew.enabled }}
+# Renews Gardian's scoped OpenBao token. It is a PERIODIC token (scripts/setup-gardian-token-store.sh,
+# -period=768h): it never hits a max TTL but expires if not renewed within its period. Gardian itself
+# does not renew, so this weekly job calls `bao token renew` with the token's own default-policy
+# renew-self capability. A failed run shows up as a failed Job; if the token ever lapses, re-run the
+# setup script (it creates a new token and updates the Secret) and restart Gardian.
+# Runbook: docs/runbooks/gardian-token-store.md
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gardian-bao-token-renew
+  namespace: occitan-system
+  labels:
+    {{- include "occitan.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.gardian.tokenStore.renew.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: renew
+              image: {{ .Values.openbao.image }}
+              imagePullPolicy: IfNotPresent
+              command: ["bao", "token", "renew"]
+              env:
+                - name: BAO_ADDR
+                  value: {{ .Values.gardian.env.BAO_ADDR | quote }}
+                - name: BAO_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.gardian.tokenStore.tokenSecret }}
+                      key: token
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 64Mi
+{{- end }}
