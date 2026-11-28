@@ -50,11 +50,52 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if .Values.gardian.adminSecrets.enabled }}
+      # Pull Gardian's admin credentials from OpenBao into a memory-backed volume
+      # (same pattern as the guilhem fetch-tokens initContainer: OpenBao stays the
+      # source of truth, nothing is copied into a long-lived k8s Secret).
+      # Runbook: docs/runbooks/gardian-admin-secrets.md
+      initContainers:
+        - name: fetch-admin-secrets
+          image: {{ .Values.openbao.image }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              umask 077
+              bao kv get -field={{ .Values.gardian.adminSecrets.field }} {{ .Values.gardian.adminSecrets.rootTokenPath }} > /admin/root-token
+              bao kv get -field={{ .Values.gardian.adminSecrets.field }} {{ .Values.gardian.adminSecrets.apiKeyPath }} > /admin/api-key
+              echo "gardian admin secrets fetched"
+          env:
+            - name: BAO_ADDR
+              value: {{ .Values.gardian.env.BAO_ADDR | quote }}
+            - name: BAO_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: openbao
+                  key: token
+          volumeMounts:
+            - name: gardian-admin
+              mountPath: /admin
+      {{- end }}
       containers:
         - name: gardian
           image: {{ .Values.gardian.image }}:{{ .Values.gardian.imageTag }}
           imagePullPolicy: Always
+          {{- if .Values.gardian.adminSecrets.enabled }}
+          # GARDIAN_ROOT_TOKEN gates POST /tokens; GARDIAN_API_KEY is accepted by
+          # POST /auth. Read from files so no secret value appears in the pod spec.
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              GARDIAN_ROOT_TOKEN="$(cat /admin/root-token)"
+              GARDIAN_API_KEY="$(cat /admin/api-key)"
+              export GARDIAN_ROOT_TOKEN GARDIAN_API_KEY
+              exec gardian-server
+          {{- else }}
           command: ["gardian-server"]
+          {{- end }}
           ports:
             - containerPort: {{ .Values.gardian.port }}
           env:
@@ -73,12 +114,19 @@ spec:
                   name: openbao
                   key: token
             {{- end }}
-          {{- if .Values.authentik.enabled }}
+          {{- if or .Values.authentik.enabled .Values.gardian.adminSecrets.enabled }}
           volumeMounts:
+            {{- if .Values.authentik.enabled }}
             - name: oidc-policy
               mountPath: /config/oidc-policy.yaml
               subPath: oidc-policy.yaml
               readOnly: true
+            {{- end }}
+            {{- if .Values.gardian.adminSecrets.enabled }}
+            - name: gardian-admin
+              mountPath: /admin
+              readOnly: true
+            {{- end }}
           {{- end }}
           readinessProbe:
             httpGet:
@@ -92,11 +140,18 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
-      {{- if .Values.authentik.enabled }}
+      {{- if or .Values.authentik.enabled .Values.gardian.adminSecrets.enabled }}
       volumes:
+        {{- if .Values.authentik.enabled }}
         - name: oidc-policy
           configMap:
             name: gardian-oidc-policy
+        {{- end }}
+        {{- if .Values.gardian.adminSecrets.enabled }}
+        - name: gardian-admin
+          emptyDir:
+            medium: Memory
+        {{- end }}
       {{- end }}
 ---
 apiVersion: v1

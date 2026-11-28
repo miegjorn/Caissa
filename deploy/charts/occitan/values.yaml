@@ -19,6 +19,16 @@ gardian:
     BAO_MOUNT: secret
     BAO_FIELD: value
     # BAO_TOKEN is injected from the 'openbao' secret (see gardian deployment template).
+  # Admin credentials for Gardian's privileged endpoints: GARDIAN_ROOT_TOKEN (gates
+  # POST /tokens) and GARDIAN_API_KEY (accepted by POST /auth). Without them
+  # /tokens rejects every request. OFF by default: enabling makes Gardian's pod
+  # fail to start until both secrets exist in OpenBao, so seed them first.
+  # Seed commands and rotation: docs/runbooks/gardian-admin-secrets.md
+  adminSecrets:
+    enabled: false
+    rootTokenPath: secret/occitan/gardian-root-token
+    apiKeyPath: secret/occitan/gardian-api-key
+    field: value   # must match seed-secret.sh's default --field
 # ─── OpenBao (secret backend Gardian fronts) ─────────────────────────────────
 openbao:
   enabled: true
