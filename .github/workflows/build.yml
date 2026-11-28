@@ -86,10 +86,14 @@ jobs:
           cache-from: type=gha,scope=${{ github.workflow }}
           cache-to: type=gha,mode=max,scope=${{ github.workflow }}
 
+  # Builds the real guilhem sandbox image through `caissa build` (which stages the Docker build context
+  # itself). It used to be skipped on pull requests, so a Dockerfile.agent COPY of a file the stager does not
+  # write only failed after merge and broke every main build (Caissa#97). On PRs it now builds the image but
+  # does NOT push or touch the chart (those steps are gated). Skipped for forked PRs, which get no secrets.
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
       packages: write
@@ -161,12 +165,14 @@ jobs:
         run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament
 
       - name: Tag and push
+        if: github.event_name != 'pull_request'
         run: |
           SHA=$(echo "${{ github.sha }}" | head -c7)
           docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
           docker push ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
 
       - name: Update guilhem chart image tag
+        if: github.event_name != 'pull_request'
         run: |
           SHA=$(echo "${{ github.sha }}" | head -c7)
           sed -i "s|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-.*|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA|" \
