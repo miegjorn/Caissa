@@ -1,6 +1,6 @@
 apiVersion: v2
 name: occitan
-description: Occitan stack — Gardian, Farga, Amassada, Charradissa, Synapse, Element
+description: Occitan stack — Gardian, Farga, Charradissa, Synapse, Element
 type: application
 version: 0.1.0
 appVersion: "phase-II"
