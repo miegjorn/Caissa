@@ -1,0 +1,31 @@
+name: Helm check
+
+# Offline `helm lint` + `helm template` of every chart (and the occitan chart's optional pieces),
+# so chart-only and docs-only PRs get a real check. The `Build & push` workflow does not run for
+# them because of its path filter. Light by design: no cargo, no images, no cluster, no third-party
+# actions; ubuntu-latest ships helm. The logic lives in scripts/helm-check.sh so it can be run locally.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - 'docs/**'
+      - 'scripts/helm-check.sh'
+      - '.github/workflows/helm-check.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  helm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: helm lint + template (all charts, optional pieces, minter guard)
+        run: scripts/helm-check.sh
