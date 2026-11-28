@@ -68,10 +68,6 @@ pub struct CaissaConfig {
     /// through the `claude` CLI. Override: `ingest_model = "..."` or `INGEST_MODEL`.
     #[serde(default = "default_ingest_model")]
     pub ingest_model: String,
-    /// Amassada event bus URL. When set, matrix reply events are published there
-    /// so WebSocket subscribers get cross-session visibility.
-    #[serde(default = "default_amassada_url")]
-    pub amassada_url: String,
     /// SRE watchdog: how long to wait for a /health response before counting it as a failure.
     #[serde(default = "default_sre_health_timeout_secs")]
     pub sre_health_timeout_secs: u64,
@@ -137,10 +133,6 @@ fn default_dream_model() -> String {
     "claude-sonnet-4-6".to_string()
 }
 
-fn default_amassada_url() -> String {
-    "http://amassada.occitan-system.svc.cluster.local:7600".into()
-}
-
 fn default_sre_health_timeout_secs() -> u64 { 10 }
 fn default_github_poll_interval_secs() -> u64 { 300 }
 fn default_sre_watchdog_interval_secs() -> u64 { 300 }
@@ -165,7 +157,6 @@ impl Default for CaissaConfig {
             matrix_model: default_matrix_model(),
             dream_model: default_dream_model(),
             ingest_model: default_ingest_model(),
-            amassada_url: default_amassada_url(),
             sre_health_timeout_secs: default_sre_health_timeout_secs(),
             sre_watchdog_interval_secs: default_sre_watchdog_interval_secs(),
             sre_chronicle_max_age_hours: default_sre_chronicle_max_age_hours(),
@@ -239,7 +230,6 @@ pub fn load_config() -> anyhow::Result<CaissaConfig> {
     if let Ok(v) = std::env::var("FARGA_PROJECT")      { config.project = v; }
     if let Ok(v) = std::env::var("CHRONICLE_MODEL")    { config.chronicle_model = v; }
     if let Ok(v) = std::env::var("MATRIX_MODEL")       { config.matrix_model = v; }
-    if let Ok(v) = std::env::var("AMASSADA_URL")       { config.amassada_url = v; }
     if let Ok(v) = std::env::var("DREAM_MODEL")        { config.dream_model = v; }
     if let Ok(v) = std::env::var("INGEST_MODEL")       { config.ingest_model = v; }
     Ok(config)
@@ -276,5 +266,19 @@ mod dispatch_ack_window_tests {
     #[test]
     fn dispatch_ack_window_is_ten_minutes() {
         assert_eq!(DISPATCH_ACK_WINDOW_SECS, 600);
+    }
+}
+
+#[cfg(test)]
+mod legacy_config_tests {
+    use super::*;
+
+    #[test]
+    fn config_that_still_sets_retired_amassada_url_loads() {
+        // amassada-server was retired; deployed caissa.toml ConfigMaps may still
+        // carry amassada_url. It must be ignored, not rejected.
+        let mut v = serde_json::to_value(CaissaConfig::default()).unwrap();
+        v.as_object_mut().unwrap().insert("amassada_url".into(), "http://amassada:7700".into());
+        assert!(serde_json::from_value::<CaissaConfig>(v).is_ok());
     }
 }

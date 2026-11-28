@@ -12,10 +12,14 @@ config, Helm charts (`deploy/charts/occitan`), ArgoCD apps, and Argo Workflows.
 
 See **[docs/install.md](docs/install.md)** for the full bare-machine → running-stack guide.
 
-Current state (local kind): the `occitan` app deploys Gardian, Farga, Amassada, Synapse,
-Element, an in-chart `postgres:15-alpine`, and **OpenBao** — all Healthy. The four Rust
+Current state (local kind): the `occitan` app deploys Gardian, Farga, Charradissa, Synapse,
+Element, an in-chart `postgres:15-alpine`, and **OpenBao** — all Healthy. The three Rust
 service images are built locally and `kind load`ed (`imagePullPolicy: Never`);
 postgres/synapse/element/openbao pull public images.
+
+Amassada is **not** a deployed service: `amassada-server` was retired on 2026-07-04. Its
+`amassada-core` crate lives on as a library (used by Charradissa and by Caissa's graph
+context), and the `amassada-agent` component-agent pod runs from the `component-agents` chart.
 
 - **Secrets** live in OpenBao (file-storage backend, PVC-backed), which **Gardian** fronts.
   First run after a fresh deploy: `bash scripts/init-openbao.sh`. Seed or rotate a secret
