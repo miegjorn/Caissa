@@ -1,6 +1,14 @@
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
+/// How long after a dispatch message is delivered its `<component>-dispatch-ack`
+/// signal is expected to appear in Farga (miegjorn/nervi#22). Decided: 10 minutes.
+///
+/// Not used yet: the Guilhem-side check that compares each dispatch against its
+/// ack during dream synthesis is not implemented. A dispatch with no ack inside
+/// this window is the "consumed but never processed" signature.
+pub const DISPATCH_ACK_WINDOW_SECS: u64 = 10 * 60;
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CaissaConfig {
     pub farga_url: String,
@@ -258,5 +266,15 @@ mod ingest_model_tests {
         v.as_object_mut().unwrap().remove("ingest_model");
         let cfg: CaissaConfig = serde_json::from_value(v).unwrap();
         assert_eq!(cfg.ingest_model, "claude-haiku-4-5-20251001");
+    }
+}
+
+#[cfg(test)]
+mod dispatch_ack_window_tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_ack_window_is_ten_minutes() {
+        assert_eq!(DISPATCH_ACK_WINDOW_SECS, 600);
     }
 }
