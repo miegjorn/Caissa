@@ -22,6 +22,7 @@ dispatcher_mcp_url = "http://dispatcher.agents.svc.cluster.local:9090/mcp"
 # chronicle_model = "claude-haiku-4-5-20251001"   # routine observation; cheapest
 # matrix_model    = "claude-sonnet-4-6"  # interactive Matrix replies
 # dream_model     = "claude-sonnet-4-6"  # nightly dream synthesis; Sonnet is appropriate
+# ingest_model    = "claude-haiku-4-5-20251001"  # `caissa ingest` architecture summaries; also INGEST_MODEL env. grok-3 works (needs XAI_API_KEY)
 #
 # For complementary multi-model runs (Anthropic + Grok together, dynamic per-stance/participant):
 # set e.g. chronicle_model = "grok-3" or dream_model = "grok-3"

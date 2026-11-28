@@ -26,6 +26,9 @@ postgres/synapse/element/openbao pull public images.
   default, overridable via `CHRONICLE_MODEL`) and posts it to Farga. Its image carries
   `git`/`gh`/`glab`, and an initContainer injects the GitHub/GitLab tokens from OpenBao so it
   can work against both forges.
+- **`caissa ingest` model** — architecture summaries use `claude-haiku-4-5-20251001` by
+  default; set `INGEST_MODEL` (or `ingest_model` in `caissa.toml`) to change it. `grok*`/`xai*`
+  models go through the xAI API and need `XAI_API_KEY`.
 - **Matrix is fully wired**: charradissa runs `1/1`, `@charradissa` and `@claude` users exist,
   and the appservice registration is in Synapse's `/data`. See install.md › "Matrix appservice"
   for rotation instructions.

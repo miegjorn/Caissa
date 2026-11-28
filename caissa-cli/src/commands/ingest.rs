@@ -73,7 +73,7 @@ pub async fn run(component: Option<&str>) -> anyhow::Result<()> {
             .unwrap_or_default();
 
         if !readme.is_empty() {
-            let architecture = synthesize_architecture(component_id, repo_name, &readme).await
+            let architecture = synthesize_architecture(component_id, repo_name, &readme, &config.ingest_model).await
                 .unwrap_or_else(|e| {
                     eprintln!("[ingest] {component_id}: synthesis failed ({e}), using README excerpt");
                     readme.chars().take(2000).collect()
@@ -144,6 +144,7 @@ async fn synthesize_architecture(
     component_id: &str,
     repo_name: &str,
     readme: &str,
+    model: &str,
 ) -> anyhow::Result<String> {
     let prompt = format!(
         r#"You are synthesizing an architecture summary for the Farga context graph.
@@ -167,11 +168,10 @@ Output only the summary, no preamble."#,
         readme = readme.chars().take(8000).collect::<String>(),
     );
 
-    let model = "claude-haiku-4-5-20251001"; // TODO: make configurable like chronicle_model, support grok*
-
-    let output = if model.starts_with("grok") || model.starts_with("xai") {
-        // basic grok for ingest
-        let api_key = std::env::var("XAI_API_KEY")?;
+    if is_grok_model(model) {
+        // Basic xAI path: single-shot, no tools.
+        let api_key = std::env::var("XAI_API_KEY")
+            .map_err(|_| anyhow::anyhow!("XAI_API_KEY not set for grok ingest model '{model}'"))?;
         let client = reqwest::Client::new();
         let body = serde_json::json!({
             "model": model,
@@ -182,21 +182,18 @@ Output only the summary, no preamble."#,
             .json(&body)
             .send().await?.error_for_status()?;
         let j: serde_json::Value = resp.json().await?;
-        let text = j["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
-        // simulate output
-        tokio::process::Command::new("echo").arg(&text).output().await?
-    } else {
-        tokio::process::Command::new("claude")
-            .prefer_oauth_over_api_key()
-            .args([
-                "--print",
-                &prompt,
-                "--model",
-                model,
-            ])
-            .output()
-            .await?
-    };
+        let text = j["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            anyhow::bail!("grok synthesis returned empty content");
+        }
+        return Ok(text);
+    }
+
+    let output = tokio::process::Command::new("claude")
+        .prefer_oauth_over_api_key()
+        .args(["--print", &prompt, "--model", model])
+        .output()
+        .await?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -281,4 +278,26 @@ async fn write_context_node(
         anyhow::bail!("Farga write_context_node error: {err}");
     }
     Ok(())
+}
+
+fn is_grok_model(model: &str) -> bool {
+    model.starts_with("grok") || model.starts_with("xai")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_grok_model;
+
+    #[test]
+    fn grok_and_xai_models_use_xai_path() {
+        assert!(is_grok_model("grok-3"));
+        assert!(is_grok_model("grok-3-mini"));
+        assert!(is_grok_model("xai:grok-3"));
+    }
+
+    #[test]
+    fn claude_models_use_cli_path() {
+        assert!(!is_grok_model("claude-haiku-4-5-20251001"));
+        assert!(!is_grok_model("claude-sonnet-4-6"));
+    }
 }
