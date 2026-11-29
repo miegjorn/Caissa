@@ -91,11 +91,27 @@ Each step is independently reversible; stop and verify between steps.
 4. **Callers** (PR #81): merge and deploy. With no `FARGA_AUTH_TOKEN` they send no header, so nothing changes.
 5. **Minter + chart** (this PR and PR #82): set `fargaWriteToken.enabled=true`; trigger once:
    `kubectl create job -n occitan-system --from=cronjob/farga-token-minter mint-now`.
-   Verify (no values printed): `kubectl get secret farga-write-token -n <ns> -o jsonpath='{.data}' | jq 'keys'` in
-   `agents`, `occitan-system`, `nervi` shows `["token"]`.
-6. **Restart consumers and Farga** so the env is resolved at pod start (Farga stays `off`, so it still accepts everything).
-   Farga must come up with `FARGA_WRITE_TOKEN` set: that is what makes its `off`-mode counter check the token's validity and
-   not only its presence (see step 7).
+   Verify with the read-only script, which never prints a value, a hash or any part of one
+   (`scripts/verify-farga-token-secrets.sh`): the Secret exists in `agents`, `occitan-system` and `nervi` with a `token` of at
+   least 32 characters, written by the minter, **the same in all three**. Do not inspect these Secrets with
+   `kubectl get secret -o yaml/json/jsonpath='{.data}'`: that prints the base64 value.
+6. **Restart Farga and every consumer.** Env from a Secret (`secretKeyRef`) is read **when a pod starts**. A pod that started
+   before the minter wrote the Secret keeps running with no `FARGA_AUTH_TOKEN` (or the previous one) until it is restarted, and
+   Farga itself stays in `check: "presence"` until it is restarted with `FARGA_WRITE_TOKEN` set. Restart **Farga first**
+   (this also resets its counter, so the traffic window in step 7 starts clean), then the consumers:
+   ```bash
+   kubectl rollout restart -n occitan-system deploy/farga
+   kubectl rollout restart -n occitan-system deploy/tick-poller deploy/charradissa
+   kubectl rollout restart -n agents deploy/guilhem deploy/dispatcher     # Guilhem carries the SRE watchdog and the reporter
+   for c in gardian fondament farga amassada cor caissa charradissa nervi; do kubectl rollout restart -n agents deploy/$c-agent; done
+   ```
+   Also the nervi stream-provision Job and SRE sensor in the `nervi` namespace (their repo owns them; they must read the same
+   Secret). CronJobs (`<component>-ingest`, `-issue-sync`, `-scan`, `guilhem-dispatch`) and dispatched Jobs create fresh pods
+   each run, so they pick the Secret up on their next run and need no restart. Then re-run
+   `scripts/verify-farga-token-secrets.sh`: it lists every pod that uses the Secret and **started before it was last written**
+   (read-only: pod start time against the Secret's last write) and warns about each one; use `--strict` to make that a failure.
+   Farga must come up with `FARGA_WRITE_TOKEN` set, which is what makes its `off`-mode counter check the token's validity and
+   not only its presence (see step 7); confirm `GET /auth/status` now says `"check":"token"`.
 7. **Verify callers actually send a valid bearer** before enforcing, using Farga's `off`-mode counter (Farga#27, merged in
    Farga#29). In `off` mode Farga blocks nothing but counts the writes `enforce` *would* reject, and logs them at most once a
    minute per `METHOD route` (method and route template only, never token material). Read it from inside the cluster:
@@ -113,6 +129,42 @@ Each step is independently reversible; stop and verify between steps.
    | `by_route` | which `METHOD route` are affected, using route *templates* (e.g. `PUT /kv/*path`); capped at 64 keys, the rest sum under `other`. Says *what* is unauthenticated, not *which pod* |
    | `mcp_uninspected_total` | unauthenticated `/mcp` writes whose body was **not inspected** (no `Content-Length`, or over 2 MiB). They are passed through and are **not** in `would_reject_total`. A non-zero value means "not yet proven": do not enforce on it |
    | `max_tracked_routes` | the cap on `by_route` |
+
+   **A zero is not evidence by itself.** Right after Farga starts, `would_reject_total` is 0 only because no writer has called
+   yet. The window counts only if it contains **real traffic from every kind of writer**, so generate it deliberately:
+
+   *Canary first, to prove the counter works.* From a pod that has the token in its environment (the shell expands it inside
+   the pod; it is never printed locally):
+   ```bash
+   kubectl exec -i -n agents deploy/guilhem -- sh -s <<'EOS'
+   F=http://farga.occitan-system.svc.cluster.local:7500
+   B='{"project":"auth-canary","signals":[{"project":"auth-canary","content":"auth canary","source":"auth-canary"}]}'
+   curl -s -X POST "$F/signals" -H "Content-Type: application/json" -d "$B" >/dev/null
+   curl -s -X POST "$F/signals" -H "Content-Type: application/json" -H "Authorization: Bearer $FARGA_AUTH_TOKEN" -d "$B" >/dev/null
+   curl -s "$F/auth/status"
+   EOS
+   ```
+   `would_reject_total` must rise by exactly **1** (the call without a token; `by_route` shows `POST /signals`), not by 2. (This
+   leaves two harmless signals in a throwaway project `auth-canary`.) If it does not move, the counter, not the callers, is the
+   problem.
+
+   *Then trigger each writer type* and re-read `/auth/status` after each; `would_reject_total` must not move. These triggers are
+   derived from the call sites and have not been exercised on the cluster:
+
+   | Writer | Farga route | How to trigger it |
+   |---|---|---|
+   | Component-agent dispatch ack (`<c>-agent`) | `POST /signals` (source `<c>-dispatch-ack`) | publish a dispatch message to `occitan.dispatch.<c>` (nervi `nervi_publish`); the agent polls about once a minute |
+   | tick-poller | `DELETE /kv/schedule/<key>` | arm a due tick: `PUT /kv/schedule/<component>__<skill>` with `{"value":{"next_due":"<a past time>"}}` (send the bearer: that PUT is itself a write); the poller (120 s poll) fires it and deletes the key |
+   | agents' scheduled-tick re-arm (`curl -X PUT .../kv/schedule/...` in the prompts) | `PUT /kv/*path` | happens at the end of a chronicle/dream/mission-pulse/farcaster/meditate turn; trigger via the tick above, and only counts if the skill actually runs |
+   | `ingest` CronJobs | `POST /mcp` `tools/call` (`write_context_node`) | `kubectl create job -n agents --from=cronjob/<c>-ingest ingest-now-<c>` |
+   | Dispatched agent Jobs (entrypoint, sidecar reporter) | `POST /signals`, `POST /mcp` | run an agent through the dispatcher (`invoke_agent`) |
+   | Guilhem / `matrix_admin` signal posts | `POST /signals` | daemon events, for example an `@guilhem handoff ...` message in Matrix |
+   | SRE watchdog bug signal | `POST /signals` (source `sre-watchdog`) | **only on a real anomaly; cannot be generated safely on demand.** It uses the same helper as the rows above, so treat it as covered by them, and list it as unproven |
+   | nervi stream-provision Job, SRE sensor | their routes | per the nervi repo |
+   | Charradissa | its own writes | per the Charradissa repo |
+
+   Every row you could not exercise is **unproven**: name them explicitly in the decision to enforce, instead of letting a
+   silent zero stand in for them.
 
    **Exit condition for step 8:** `check` is `"token"`, and both `would_reject_total` and `mcp_uninspected_total` stay `0`
    over a window that covers every writer, including the slow ones: the scheduled `ingest` CronJobs, self-scheduled ticks (the
