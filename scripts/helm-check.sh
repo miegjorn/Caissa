@@ -95,6 +95,26 @@ for args in "deploy/charts/occitan" "deploy/charts/occitan --set gardian.tokenSt
 done
 if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"; else fail=1; fi
 
+step "OpenBao Kubernetes auth, part 1: ServiceAccounts + auth-delegator only, off by default (Caissa#104)"
+ka_fail=0
+base_all="$(helm template ci deploy/charts/occitan)"
+ka_all="$(helm template ci deploy/charts/occitan --set openbaoKubernetesAuth.enabled=true)"
+grep -qE "name: (openbao-auth-delegator|charradissa-provisioner)$" <<<"$base_all" && { echo "FAIL: Kubernetes-auth objects rendered by default" >&2; ka_fail=1; } || echo "ok: nothing rendered by default"
+crb="$(awk 'BEGIN{RS="\n---\n"} /kind: ClusterRoleBinding/ {print}' <<<"$ka_all")"
+[ "$(grep -c '^kind: ClusterRoleBinding' <<<"$crb")" -eq 1 ] && grep -q 'name: system:auth-delegator' <<<"$crb" && grep -q 'name: openbao$' <<<"$crb" \
+  && echo "ok: exactly one ClusterRoleBinding: system:auth-delegator for the openbao ServiceAccount" || { echo "FAIL: expected exactly one ClusterRoleBinding to system:auth-delegator for openbao" >&2; ka_fail=1; }
+# nothing else gains a permission: the set of Role/RoleBinding/ClusterRole objects must equal the default render's
+rb() { grep -E '^kind: (Role|RoleBinding|ClusterRole|ClusterRoleBinding)$' | sort | uniq -c; }
+[ "$(rb <<<"$ka_all" | grep -v ClusterRoleBinding)" = "$(rb <<<"$base_all" | grep -v ClusterRoleBinding)" ] && echo "ok: no other Role/RoleBinding/ClusterRole added" || { echo "FAIL: enabling Kubernetes auth added other RBAC objects" >&2; ka_fail=1; }
+grep -E 'verbs|resources' <<<"$crb" >/dev/null && { echo "FAIL: the ClusterRoleBinding block carries rules" >&2; ka_fail=1; }
+for pair in "openbao openbao" "charradissa charradissa-provisioner"; do
+  set -- $pair
+  d="$(awk -v n="$1" 'BEGIN{RS="\n---\n"} /kind: Deployment/ && $0 ~ ("\n  name: " n "\n") {print}' <<<"$ka_all")"
+  grep -q "serviceAccountName: $2" <<<"$d" && echo "ok: Deployment $1 runs as ServiceAccount $2" || { echo "FAIL: Deployment $1 does not reference ServiceAccount $2" >&2; ka_fail=1; }
+done
+check_chart deploy/charts/occitan --set openbaoKubernetesAuth.enabled=true
+[ "$ka_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)
@@ -119,6 +139,9 @@ if ! scripts/test-setup-openbao-kubernetes-auth.sh; then echo "FAIL: setup-openb
 
 step "verify-farga-token-secrets.sh never prints a secret (stubbed kubectl, offline)"
 if ! scripts/test-verify-farga-token-secrets.sh; then echo "FAIL: verify-farga-token-secrets test" >&2; fail=1; fi
+
+step "OpenBao scripts keep tokens out of command lines (stubbed kubectl, offline)"
+if ! scripts/test-tokens-off-argv.sh; then echo "FAIL: tokens-off-argv test" >&2; fail=1; fi
 
 if [ "$fail" -ne 0 ]; then echo; echo "helm-check: FAILED" >&2; exit 1; fi
 echo; echo "helm-check: all good"
