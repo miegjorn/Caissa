@@ -87,7 +87,8 @@ case_ bad scripts/a.sh 'docker login ghcr.io -u me -ppw\n' "docker login -ppw"
 case_ bad scripts/a.sh 'podman login ghcr.io -u me -p pw\n' "podman login -p"
 case_ bad scripts/a.sh 'x --api-key=abc\n' "--api-key=value"
 case_ bad scripts/a.sh 'x --apikey abc\n' "--apikey value"
-case_ bad scripts/a.sh 'x --secret abc\n' "--secret value"
+case_ ok  scripts/a.sh 'docker buildx build --secret id=npm,src=$HOME/.npmrc .\n' "docker buildx --secret id=… (the safe mechanism) is clean"
+case_ ok  scripts/a.sh 'podman run --secret mysecret img\n' "podman run --secret NAME is clean"
 case_ bad deploy/a.yaml 'command: ["x", "--client-secret", "$(X)"]\n' "a YAML array --client-secret"
 case_ bad deploy/a.yaml 'args:\n  - --client-secret\n  - $(X)\n' "a YAML list --client-secret then its value"
 case_ ok  scripts/a.sh 'curl -sS https://x | python3 -c "print(1)"\n' "an unrelated pipeline is clean"
@@ -112,4 +113,23 @@ timed "100k characters of repeated 'docker login '" 'print("docker login " * 750
 timed "100k characters of repeated 'set '" 'print("set " * 25000)' 3
 timed "100k characters of repeated 'bash -c '" 'print("bash -c " * 12000)' 3
 timed "100k characters of repeated '--x-token '" 'print("--x-token y " * 8000)' 3
+# --- corpus: every shape in leaks.txt must be flagged and every shape in benign.txt must pass (one file per line, one guard run each)
+corpus() { # <leaks|benign>
+  rm -rf "$T/r"; mkdir -p "$T/r/scripts" "$T/r/docs" "$T/r/deploy" "$T/r/.github"
+  local n=0 line
+  while IFS= read -r line; do n=$((n+1)); printf '%s\n' "$line" > "$T/r/scripts/c$(printf '%03d' $n).sh"; done < "scripts/fixtures/secrets-argv/$1.txt"
+  python3 -I scripts/check-secrets-argv.py "$T/r" 2> "$T/corpus.err" >/dev/null || true
+  echo "$n"
+}
+n_leaks="$(corpus leaks)"; caught="$(grep -c '^scripts/c[0-9]*\.sh:' "$T/corpus.err" || true)"
+[ "$caught" -eq "$n_leaks" ] && echo "ok:   corpus: all $n_leaks leak shapes are flagged" || { echo "FAIL: corpus: only $caught of $n_leaks leak shapes flagged; missed:" >&2
+  i=0; while IFS= read -r line; do i=$((i+1)); grep -q "^scripts/c$(printf '%03d' $i)\.sh:" "$T/corpus.err" || echo "   $i: $line" >&2; done < scripts/fixtures/secrets-argv/leaks.txt; fail=1; }
+n_ben="$(corpus benign)"; flagged="$(grep -c '^scripts/c[0-9]*\.sh:' "$T/corpus.err" || true)"
+[ "$flagged" -eq 0 ] && echo "ok:   corpus: none of the $n_ben benign shapes is flagged" || { echo "FAIL: corpus: $flagged benign shapes flagged:" >&2; grep '^scripts/c' "$T/corpus.err" >&2; fail=1; }
+# Markdown specifics
+case_ ok  docs/a.md '- Never use set -x in these scripts.\n' "a negated prose bullet mentioning set -x is not a use"
+case_ ok  docs/a.md 'Avoid ``curl -u a:b`` here.\n' "a double-backtick span is exempt"
+case_ bad docs/a.md '- curl -u a:b https://x\n' "a bullet that is a command is still caught"
+# a nested fence must NOT end the outer block early: the command is only flagged because the fence tracking keeps it inside the block
+case_ bad docs/a.md '````md\n```\n```\n  - --password=x\n````\n' "a --password args item after an inner fence close stays inside the outer fence"
 [ "$fail" -eq 0 ] && echo "check-secrets-argv self-test: all good" || { echo "check-secrets-argv self-test: FAILED" >&2; exit 1; }

@@ -1,0 +1,33 @@
+echo hello
+set -euo pipefail
+set -e
+set -o pipefail
+bash run.sh
+bash -c "echo hi -x"
+sh -c "run -x"
+curl -sS https://x
+curl -sS https://x | python3 -c "print(1)"
+curl -H "Accept: application/json" https://x
+curl -H "Content-Type: application/json" -d '{"a":1}' https://x
+curl -K - https://x
+curl -fsSL -o /tmp/f https://x
+curl 'h?a=1&b=2' -H 'Accept: x'
+curl -d 'a;b' h
+curl h 2>&1
+curl h &>/dev/null
+docker login ghcr.io --password-stdin
+docker buildx build --secret id=npm,src=$HOME/.npmrc .
+podman run --secret mysecret img
+tool --token-file /run/t
+tool --secret-name x
+tool --password-file /run/p
+tool --ask-vault-password site.yml
+tool --no-password x
+tool --generate-token yes
+kubectl create secret generic a --from-file=k=<(printf v)
+openssl dgst -sha256 -sign key.pem
+kubectl get secret openbao -o jsonpath='{.data.token}'
+# set -x in a comment
+// curl -u a:b in a comment
+password=x
+x="--not-a-flag"
