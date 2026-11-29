@@ -446,6 +446,27 @@ helm template ci deploy/charts/occitan --set synapse.registrationImageTag= >/dev
 helm template ci deploy/charts/occitan --set charradissa.appservice.enabled=false --set synapse.registrationImageTag= >/dev/null 2>&1 && echo "ok: the value is not required when the Charradissa appservice is off" || { echo "FAIL: registrationImageTag required although charradissa.appservice is off" >&2; rg_fail=1; }
 [ "$rg_fail" -eq 0 ] || fail=1
 
+step "Farga optimizer sweep: dry-run only, default OFF, refuses an unlimited budget (Caissa#178)"
+sw_fail=0
+farga_doc() { awk 'BEGIN{RS="\n---\n"} /kind: Deployment/ && /\n  name: farga\n/ {print}'; }
+off_farga="$(helm template ci deploy/charts/occitan | farga_doc)"
+grep -q 'OPTIMIZER_' <<<"$off_farga" && { echo "FAIL: OPTIMIZER_* renders while farga.sweep is off" >&2; sw_fail=1; } || echo "ok: nothing OPTIMIZER_* renders while farga.sweep is off (default render unchanged)"
+on_farga="$(helm template ci deploy/charts/occitan --set farga.sweep.enabled=true | farga_doc)"
+ev() { grep -A1 "name: $1\$" <<<"$on_farga" | sed -nE 's/^ *value: "?([^"]*)"?$/\1/p' | head -1; }
+{ [ "$(ev OPTIMIZER_SWEEP_ENABLED)" = true ] && [ "$(ev OPTIMIZER_PR_MODE)" = dry-run ] && [ "$(ev OPTIMIZER_DAILY_TOKEN_BUDGET)" = 200000 ] && [ "$(ev OPTIMIZER_SWEEP_INTERVAL_HOURS)" = 6 ]; } \
+  && echo "ok: with the flag on: OPTIMIZER_SWEEP_ENABLED=true, PR_MODE=dry-run, DAILY_TOKEN_BUDGET=200000, SWEEP_INTERVAL_HOURS=6" || { echo "FAIL: sweep env values (enabled=$(ev OPTIMIZER_SWEEP_ENABLED) mode=$(ev OPTIMIZER_PR_MODE) budget=$(ev OPTIMIZER_DAILY_TOKEN_BUDGET) hours=$(ev OPTIMIZER_SWEEP_INTERVAL_HOURS))" >&2; sw_fail=1; }
+grep -A5 'name: OPTIMIZER_API_KEY$' <<<"$on_farga" | tr -d ' \n' | grep -q 'secretKeyRef:name:anthropickey:farga-api-keyoptional:true' \
+  && echo "ok: OPTIMIZER_API_KEY comes from Secret anthropic key farga-api-key, optional" || { echo "FAIL: OPTIMIZER_API_KEY is not the optional anthropic/farga-api-key secretKeyRef" >&2; sw_fail=1; }
+grep -qE 'name: ANTHROPIC_API_KEY' <<<"$on_farga" && { echo "FAIL: the sweep wiring touches ANTHROPIC_API_KEY (the librarian's key)" >&2; sw_fail=1; } || echo "ok: ANTHROPIC_API_KEY is not set or remapped by the sweep"
+grep -qE 'name: (OPTIMIZER_REPO|OPTIMIZER_BASE_BRANCH|GARDIAN_URL|FARGA_GARDIAN_TOKEN_FILE)$' <<<"$on_farga" && { echo "FAIL: the sweep wiring sets a GitHub or Gardian variable" >&2; sw_fail=1; } || echo "ok: no GitHub or Gardian variable is set (nothing contacts either)"
+for bad in "farga.sweep.prMode=open" "farga.sweep.prMode=" "farga.sweep.dailyTokenBudget=0" "farga.sweep.dailyTokenBudget=-5" "farga.sweep.dailyTokenBudget=abc" "farga.sweep.intervalHours=0"; do
+  helm template ci deploy/charts/occitan --set farga.sweep.enabled=true --set "$bad" >/dev/null 2>&1 && { echo "FAIL: farga.sweep accepted $bad" >&2; sw_fail=1; } || echo "ok: farga.sweep refuses $bad"
+done
+helm template ci deploy/charts/occitan --set farga.sweep.enabled=true --set fargaOptimizer.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true >/dev/null 2>&1 \
+  && { echo "FAIL: farga.sweep and fargaOptimizer rendered together (duplicate OPTIMIZER_PR_MODE)" >&2; sw_fail=1; } || echo "ok: farga.sweep and fargaOptimizer cannot both be on"
+helm template ci deploy/charts/occitan --set farga.sweep.prMode=open --set farga.sweep.dailyTokenBudget=0 >/dev/null 2>&1 && echo "ok: invalid sweep values are not evaluated while the flag is off" || { echo "FAIL: invalid sweep values break the default (flag off) render" >&2; sw_fail=1; }
+[ "$sw_fail" -eq 0 ] || fail=1
+
 step "Charradissa default agent route is blank (Caissa#157)"
 cd_cm="$(helm template ci deploy/charts/occitan | awk 'BEGIN{RS="\n---\n"} /kind: ConfigMap/ && /name: charradissa-config/ {print}')"
 grep -qE '^    \[agents\]$' <<<"$cd_cm" && [ "$(awk '/^    \[agents\]$/{f=1;next} f&&/^    default = /{print;exit}' <<<"$cd_cm")" = '    default = ""' ] \

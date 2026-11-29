@@ -91,6 +91,38 @@ spec:
                   name: farga-write-token
                   key: previous
                   optional: true
+            {{- if .Values.farga.sweep.enabled }}
+            {{- if .Values.fargaOptimizer.enabled }}
+            {{- fail "farga.sweep.enabled and fargaOptimizer.enabled cannot both be on: the sweep is dry-run only and contacts neither GitHub nor Gardian, the optimizer wiring is the other mode (both would define OPTIMIZER_PR_MODE)" }}
+            {{- end }}
+            {{- if not (has (.Values.farga.sweep.prMode | toString) (list "off" "dry-run")) }}
+            {{- fail (printf "farga.sweep.prMode must be off or dry-run, got %q (the chart has no 'open' mode)" (.Values.farga.sweep.prMode | toString)) }}
+            {{- end }}
+            {{- $budget := int64 .Values.farga.sweep.dailyTokenBudget }}
+            {{- if lt $budget 1 }}
+            {{- fail "farga.sweep.dailyTokenBudget must be a whole number of at least 1 (0 means unlimited in Farga, so it is refused)" }}
+            {{- end }}
+            {{- $hours := int64 .Values.farga.sweep.intervalHours }}
+            {{- if lt $hours 1 }}
+            {{- fail "farga.sweep.intervalHours must be a whole number of at least 1" }}
+            {{- end }}
+            # Farga optimizer SWEEP, dry-run only (Caissa#178): no GitHub, no Gardian.
+            - name: OPTIMIZER_SWEEP_ENABLED
+              value: "true"
+            - name: OPTIMIZER_PR_MODE
+              value: {{ .Values.farga.sweep.prMode | toString | quote }}
+            - name: OPTIMIZER_DAILY_TOKEN_BUDGET
+              value: {{ $budget | quote }}
+            - name: OPTIMIZER_SWEEP_INTERVAL_HOURS
+              value: {{ $hours | quote }}
+            # A separate, optional model key: never ANTHROPIC_API_KEY (that is the librarian's). Farga falls back to ANTHROPIC_API_KEY when unset.
+            - name: OPTIMIZER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: anthropic
+                  key: farga-api-key
+                  optional: true
+            {{- end }}
             {{- if .Values.fargaOptimizer.enabled }}
             # Farga optimizer (Caissa#151). The agent token is re-read from the file before every resolve.
             - name: GARDIAN_URL
