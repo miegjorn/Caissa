@@ -43,8 +43,8 @@ else
   OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)"
   [[ -n "$OBPOD" ]] || { echo "error: no openbao pod in $OB_NS — use --from-env for cold-start" >&2; exit 1; }
   ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}' | base64 -d)"
-  TOKEN="$(kubectl exec -n "$OB_NS" "$OBPOD" -- sh -c \
-    "BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN='$ROOT_TOKEN' bao kv get -field=$FIELD $MOUNT/occitan/ghcr")"
+  TOKEN="$(printf '%s\n' "$ROOT_TOKEN" | kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c \
+    'IFS= read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200; bao kv get -field="$1" "$2"' sh "$FIELD" "$MOUNT/occitan/ghcr")"
   [[ -n "$TOKEN" ]] || {
     echo "error: empty value at secret/occitan/ghcr — seed it first:" >&2
     echo "  echo -n \"\$GHCR_PAT\" | scripts/seed-secret.sh occitan/ghcr" >&2
@@ -55,11 +55,13 @@ fi
 
 for ns in "${NAMESPACES[@]}"; do
   kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - 2>/dev/null | grep -v "^$" || true
-  kubectl create secret docker-registry ghcr-creds \
+  # Build the dockerconfigjson in-process and hand it over as a file descriptor: `--docker-password=` would put
+  # the PAT in kubectl's command line.
+  kubectl create secret generic ghcr-creds \
     --namespace "$ns" \
-    --docker-server=ghcr.io \
-    --docker-username="$DOCKER_USER" \
-    --docker-password="$TOKEN" \
+    --type=kubernetes.io/dockerconfigjson \
+    --from-file=.dockerconfigjson=<(printf '{"auths":{"ghcr.io":{"username":"%s","password":"%s","auth":"%s"}}}' \
+      "$DOCKER_USER" "$TOKEN" "$(printf '%s:%s' "$DOCKER_USER" "$TOKEN" | base64 | tr -d '\n')") \
     --dry-run=client -o yaml | kubectl apply -f -
   echo "✓ ghcr-creds updated in $ns"
 done
