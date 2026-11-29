@@ -1,7 +1,8 @@
 {{- if and .Values.openbaoTokens.enabled .Values.openbaoTokens.renew.enabled }}
 # Renews the scoped, PERIODIC OpenBao tokens created by scripts/setup-openbao-consumer-tokens.sh (Caissa#86). A periodic
 # token never hits a max TTL but expires if it is not renewed within its period (768h); nothing else renews these, so each
-# gets a weekly `bao token renew` using the token's own default-policy renew-self capability. A failed run shows as a
+# gets a weekly `bao token renew` using the `auth/token/renew-self` capability its policy grants explicitly (the tokens are created with
+# -no-default-policy). A failed run shows as a
 # failed Job; if a token ever lapses, re-run the setup script (it creates a new token and updates the Secret) and restart
 # the consumers. Runbook: docs/runbooks/openbao-consumer-tokens.md
 {{- range $t := list (dict "name" "guilhem" "ns" "agents") (dict "name" "agents" "ns" "agents") (dict "name" "jobs" "ns" "agents") (dict "name" "minter" "ns" "occitan-system") }}

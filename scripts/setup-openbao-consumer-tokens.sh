@@ -90,7 +90,8 @@ bao_as() { kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c 'IFS= read -r BAO_TOKEN
 bao_cmd() { local tok="$1"; shift; printf '%s\n' "$tok" | bao_as "$@"; }
 # Same, but values are passed as POSITIONAL parameters ("$1", "$2" in the script), never interpolated into the shell text.
 bao_argv() { local tok="$1" script="$2"; shift 2; printf '%s\n' "$tok" | kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c 'IFS= read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200; '"$script" sh "$@"; }
-valid_acc() { [[ "${1:-}" =~ ^[A-Za-z0-9-]+$ ]]; }
+# no leading "-": an accessor such as "-self" would be read as an option by `bao token revoke`
+valid_acc() { [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; }
 
 caps_acc() { # <accessor> <path> -> capabilities (evaluated by root, so no token travels anywhere)
   valid_acc "$1" || return 0
@@ -100,19 +101,33 @@ revoke_acc() { valid_acc "$1" || return 1; bao_argv "$ROOT_TOKEN" 'bao token rev
 # Revoke the PREVIOUS token recorded in the Secret only if it is a well-formed accessor of a token that is really ours
 # (display name consumer-<group>): a tampered Secret must not make this script revoke someone else's token (e.g. Gardian's).
 revoke_previous() { # <accessor> <group> -> 0 revoked, 1 failed/skipped (message on stderr)
-  local acc="$1" g="$2" dn
+  local acc="$1" g="$2" dn pols out rc
   valid_acc "$acc" || { echo "   warning: the accessor stored in openbao-token-$g is malformed; ignoring it (nothing revoked)" >&2; return 1; }
-  dn="$(bao_argv "$ROOT_TOKEN" 'bao token lookup -accessor -field=display_name "$1" 2>/dev/null' "$acc" || true)"
-  case "$dn" in
-    "consumer-$g"|"token-consumer-$g") revoke_acc "$acc" || { echo "   warning: revoking the previous token failed" >&2; return 1; } ;;
-    "") echo "   note: the previous token is already gone (lookup found nothing); nothing to revoke" >&2; return 1 ;;
-    *) echo "   warning: the accessor stored in openbao-token-$g belongs to a token that is not ours; NOT revoking it" >&2; return 1 ;;
-  esac
+  # Only an explicit "no such accessor" answer means the token is gone; any other lookup failure (permission, network, pod
+  # restarting) says nothing about it and must not be reported as "already gone".
+  out="$(bao_argv "$ROOT_TOKEN" 'bao token lookup -accessor -field=display_name "$1" 2>&1' "$acc")" && rc=0 || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    if grep -qiE 'invalid accessor|accessor not found|no such accessor' <<<"$out"; then
+      echo "   note: the previous token is already gone (OpenBao does not know that accessor); nothing to revoke" >&2
+    else
+      echo "   warning: could not look up the previous token (accessor $acc): ${out:0:120}; NOT revoking it, check by hand" >&2
+    fi
+    return 1
+  fi
+  dn="$out"
+  pols="$(bao_argv "$ROOT_TOKEN" 'bao token lookup -accessor -field=policies "$1" 2>/dev/null' "$acc" || true)"
+  # ours = display name AND policies are exactly this group's read policy (the display name alone is only a label)
+  if [[ "$dn" == "token-consumer-$g" && "$pols" == "[consumer-$g-read]" ]]; then
+    revoke_acc "$acc" || { echo "   warning: revoking the previous token failed" >&2; return 1; }
+  else
+    echo "   warning: the accessor stored in openbao-token-$g belongs to a token that is not ours (display name '$dn', policies '$pols'); NOT revoking it" >&2; return 1
+  fi
 }
 PENDING_ACC=""; PENDING_TOKEN=""
 cleanup() { # runs on every exit path: a new token that was not committed to its Secret must not stay live
   local rc=$?
-  trap - EXIT INT TERM
+  trap '' INT TERM   # a second Ctrl-C must not interrupt the revoke below
+  trap - EXIT
   if [[ -n "$PENDING_ACC" ]]; then revoke_acc "$PENDING_ACC" && echo "   revoked the uncommitted new token (accessor $PENDING_ACC)" >&2 || echo "   WARNING: could not revoke the uncommitted new token (accessor $PENDING_ACC); revoke it by hand" >&2
   elif [[ -n "$PENDING_TOKEN" ]]; then printf '%s\n' "$PENDING_TOKEN" | bao_as 'bao token revoke -self >/dev/null 2>&1' || echo "   WARNING: could not revoke an uncommitted new token that had no usable accessor" >&2; fi
   exit "$rc"
