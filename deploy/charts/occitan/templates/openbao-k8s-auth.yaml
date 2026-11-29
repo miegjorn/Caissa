@@ -1,0 +1,37 @@
+{{- if .Values.openbaoKubernetesAuth.enabled }}
+# OpenBao Kubernetes auth, part 1 (Caissa#104; item C1 of Gardian#12). See values.yaml `openbaoKubernetesAuth`.
+# OpenBao validates a client's projected ServiceAccount token with the TokenReview API, so ITS ServiceAccount needs
+# system:auth-delegator. The client ServiceAccount(s) get no permissions: they only provide an identity to bind a role to.
+# Guilhem's ServiceAccount already exists in the guilhem chart (namespace agents). Gardian uses a static BAO_TOKEN and
+# needs none (Caissa#77).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openbao
+  namespace: occitan-system
+  labels:
+    {{- include "occitan.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openbao-auth-delegator
+  labels:
+    {{- include "occitan.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: openbao
+    namespace: occitan-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: charradissa-provisioner
+  namespace: occitan-system
+  labels:
+    {{- include "occitan.labels" . | nindent 4 }}
+{{- end }}
