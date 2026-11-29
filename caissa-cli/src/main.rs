@@ -121,16 +121,19 @@ enum Commands {
     MintToken {
         #[arg(long, env = "GARDIAN_URL", default_value = "http://gardian.occitan-system.svc.cluster.local:7400")]
         gardian_url: String,
-        /// Scoped Gardian identity whose capability is resolved.
-        #[arg(long, default_value = "occitan/farga-writer")]
-        address: String,
+        /// Scoped Gardian identity whose capability is resolved (default `occitan/farga-writer`). REQUIRED with
+        /// `--mode agent-token`, where it must be an allow-listed identity.
+        #[arg(long)]
+        address: Option<String>,
         #[arg(long, default_value = "farga_write")]
         capability: String,
         /// Credential key inside the resolved capability.
         #[arg(long, default_value = "farga_api_token")]
         credential_key: String,
-        #[arg(long, default_value = "farga-write-token")]
-        secret_name: String,
+        /// Secret to write (default `farga-write-token`). REQUIRED with `--mode agent-token`, where it must not be
+        /// the Farga write-token Secret.
+        #[arg(long)]
+        secret_name: Option<String>,
         /// Consumer namespaces to write the Secret into (repeatable).
         #[arg(long = "namespace", default_values_t = ["agents".to_string(), "occitan-system".to_string(), "nervi".to_string()])]
         namespaces: Vec<String>,
@@ -225,6 +228,7 @@ async fn main() -> anyhow::Result<()> {
             gardian_url, address, capability, credential_key, secret_name, namespaces,
             api_key_file, root_bearer_file, clear_previous, attempts, backoff_secs, mode,
         } => {
+            let (address, secret_name) = commands::mint_token::resolve_identity(mode, address, secret_name)?;
             let args = commands::mint_token::MintArgs {
                 gardian_url, address, capability, credential_key, secret_name, namespaces,
                 clear_previous, attempts, backoff: std::time::Duration::from_secs(backoff_secs), mode,
@@ -251,5 +255,32 @@ async fn main() -> anyhow::Result<()> {
                 .await
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn mint_token_defaults_to_resolve_mode_with_no_explicit_identity() {
+        let cli = Cli::try_parse_from(["caissa", "mint-token"]).unwrap();
+        match cli.command {
+            Commands::MintToken { mode, address, secret_name, .. } => {
+                assert_eq!(mode, commands::mint_token::MintMode::Resolve);
+                assert!(address.is_none() && secret_name.is_none());
+            }
+            _ => panic!("expected mint-token"),
+        }
+    }
+
+    #[test]
+    fn mint_token_agent_mode_parses() {
+        let cli = Cli::try_parse_from(["caissa", "mint-token", "--mode", "agent-token"]).unwrap();
+        match cli.command {
+            Commands::MintToken { mode, .. } => assert_eq!(mode, commands::mint_token::MintMode::AgentToken),
+            _ => panic!("expected mint-token"),
+        }
     }
 }
