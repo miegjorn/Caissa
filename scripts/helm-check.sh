@@ -134,13 +134,32 @@ if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-t
 step "verify-gardian-networkpolicy.sh decision logic (stubbed kubectl, offline)"
 if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardian-networkpolicy test" >&2; fail=1; fi
 
-step "OpenBao policy templates: provisioner-read is one exact read path; the token store has no data-path delete (Caissa#106)"
-pf=deploy/openbao/policies/provisioner-read.hcl.tmpl
-code="$(grep -vE '^[[:space:]]*#' "$pf")"
-{ [ "$(grep -c '^path ' <<<"$code")" -eq 1 ] && ! grep -q '\*' <<<"$code" && grep -q 'capabilities = \["read"\]' <<<"$code" && ! grep -qE 'list|metadata|create|update|delete|sudo' <<<"$code"; } \
-  && echo "ok: provisioner-read is a single exact read-only path (no wildcard, no list, no metadata)" || { echo "FAIL: $pf is not a single exact read-only path" >&2; fail=1; }
-ts="$(grep -vE '^[[:space:]]*#' deploy/openbao/policies/gardian-token-store.hcl.tmpl)"
-awk '/__PREFIX__\/\*" \{/{f=1} f&&/capabilities/{print; f=0}' <<<"$ts" | head -1 | grep -q 'delete' && { echo "FAIL: the token store grants delete on the data path" >&2; fail=1; } || echo "ok: the token store grants no delete on the data path"
+step "OpenBao policy templates: exact blocks and capabilities (Caissa#106)"
+# Parse the HCL path blocks instead of grepping: comments are stripped, every block must be found, and the capabilities of each
+# block must be EXACTLY the expected set (a renamed glob, an extra block, a `+` wildcard or an indented second path all fail).
+if python3 -I - deploy/openbao/policies <<'PY'
+import re, sys, pathlib
+d = pathlib.Path(sys.argv[1])
+def blocks(name):
+    txt = "\n".join(l for l in (d / name).read_text().splitlines() if not l.lstrip().startswith("#"))
+    rest = re.sub(r'path\s+"([^"]*)"\s*\{\s*capabilities\s*=\s*\[([^\]]*)\]\s*\}', "", txt)
+    if rest.strip():
+        raise SystemExit(f"{name}: unparsed text outside path blocks: {rest.strip()[:80]!r}")
+    return [(m.group(1), [c.strip().strip('"') for c in m.group(2).split(",") if c.strip()])
+            for m in re.finditer(r'path\s+"([^"]*)"\s*\{\s*capabilities\s*=\s*\[([^\]]*)\]\s*\}', txt)]
+def expect(name, want):
+    got = blocks(name)
+    if sorted((p, sorted(c)) for p, c in got) != sorted((p, sorted(c)) for p, c in want):
+        raise SystemExit(f"{name}: blocks differ.\n  got:  {got}\n  want: {want}")
+    for p, _ in got:
+        if re.search(r'[*+]', p.replace("/*", "", 1) if p.endswith("/*") else p):
+            raise SystemExit(f"{name}: wildcard in path {p!r}")
+expect("provisioner-read.hcl.tmpl", [("__MOUNT__/data/__ORG__/synapse-admin-token", ["read"])])
+expect("gardian-token-store.hcl.tmpl", [("__MOUNT__/data/__PREFIX__/*", ["create", "read", "update"]),
+                                         ("__MOUNT__/metadata/__PREFIX__/*", ["read", "list", "delete"])])
+print("ok")
+PY
+then echo "ok: provisioner-read is one exact read-only path; the token store grants exactly create/read/update on data and read/list/delete on metadata"; else echo "FAIL: policy template guard" >&2; fail=1; fi
 
 step "setup-openbao-kubernetes-auth.sh (stubbed kubectl/bao, offline)"
 if ! scripts/test-setup-openbao-kubernetes-auth.sh; then echo "FAIL: setup-openbao-kubernetes-auth test" >&2; fail=1; fi

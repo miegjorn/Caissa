@@ -9,9 +9,9 @@
 # command line, and is never printed):
 #   1. writes the policies from deploy/openbao/policies/*.hcl.tmpl (versioned, Caissa#106):
 #        provisioner-read     read on ONE exact path, <mount>/data/<org>/synapse-admin-token (no wildcard, list, write, metadata): attached to the roles below
-#        gardian-token-store  the token store grant (Gardian#35), for the token Gardian will use as BAO_TOKEN (Caissa#77/#87)
-#        gardian-read         read/list of the secrets Gardian resolves
-#      The two gardian-* policies are NOT attached to any Kubernetes-auth role here.
+#      Gardian's own policies (`gardian-token-store`, `gardian-read`) are deliberately NOT written here: they already exist on a
+#      cluster set up with scripts/setup-gardian-token-store.sh (which knows that cluster's --mount/--org/--prefix; rewriting them with
+#      this script's defaults could break Gardian's live token). Apply them with `setup-gardian-token-store.sh --policies-only`.
 #   2. enables auth method `kubernetes/` if absent; writes auth/kubernetes/config from INSIDE the pod (in-cluster API host + CA;
 #      no reviewer JWT is stored: OpenBao uses its own ServiceAccount token, which is why #104 grants auth-delegator)
 #   3. one role per client ServiceAccount, bound to that exact SA name AND namespace, short TTL:
@@ -22,12 +22,11 @@
 # It does NOT perform a login: that needs a projected token from a client pod (verified on the cluster, see the runbook).
 #
 # Usage: scripts/setup-openbao-kubernetes-auth.sh [--dry-run] [--ns occitan-system] [--mount secret] [--org occitan] [--ttl 15m]
-#        [--prefix _gardian/tokens]
 #   --dry-run  print the plan and the policy; touch nothing
 # Runbook: docs/runbooks/openbao-kubernetes-auth.md
 set -euo pipefail
 
-OB_NS=occitan-system; MOUNT=secret; ORG=occitan; TTL=15m; PREFIX=_gardian/tokens; DRY=0
+OB_NS=occitan-system; MOUNT=secret; ORG=occitan; TTL=15m; DRY=0
 POL_DIR="$(cd "$(dirname "$0")/.." && pwd)/deploy/openbao/policies"
 usage() { sed -n '2,26p' "$0"; }
 need_val() { [[ $# -ge 2 && -n "$2" ]] || { echo "error: $1 needs a value" >&2; usage; exit 1; }; }
@@ -38,16 +37,13 @@ while [[ $# -gt 0 ]]; do
     --mount) need_val "$@"; MOUNT="$2"; shift 2 ;;
     --org) need_val "$@"; ORG="$2"; shift 2 ;;
     --ttl) need_val "$@"; TTL="$2"; shift 2 ;;
-    --prefix) need_val "$@"; PREFIX="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage; exit 1 ;;
   esac
 done
-PREFIX="${PREFIX#/}"; PREFIX="${PREFIX%/}"
 for v in "OB_NS=$OB_NS" "MOUNT=$MOUNT" "ORG=$ORG"; do
   [[ "${v#*=}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "error: invalid ${v%%=*} value (allowed: letters, digits, _ and -, not starting with - or .)" >&2; exit 1; }
 done
-[[ "$PREFIX" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ && "$PREFIX" != *..* ]] || { echo "error: invalid --prefix value" >&2; exit 1; }
 # 0 would mean "the system default" (about 32 days) in OpenBao, so it is refused; leading zeros would be read as octal.
 [[ "$TTL" =~ ^[1-9][0-9]{0,5}[smh]$ ]] || { echo "error: --ttl must look like 900s, 15m or 1h (positive, no leading zero)" >&2; exit 1; }
 case "${TTL: -1}" in s) TTL_SEC="${TTL%?}" ;; m) TTL_SEC=$(( ${TTL%?} * 60 )) ;; h) TTL_SEC=$(( ${TTL%?} * 3600 )) ;; esac
@@ -58,8 +54,8 @@ ROLES=(
   "charradissa-provisioner|charradissa-provisioner|occitan-system|provisioner-read|1"
   "guilhem|guilhem|agents|consumer-guilhem-read|0"
 )
-render() { sed -e "s|__MOUNT__|$MOUNT|g" -e "s|__PREFIX__|$PREFIX|g" -e "s|__ORG__|$ORG|g" "$1"; }
-POLICY_NAMES="provisioner-read gardian-token-store gardian-read"
+render() { sed -e "s|__MOUNT__|$MOUNT|g" -e "s|__ORG__|$ORG|g" "$1"; }
+POLICY_NAMES="provisioner-read"
 for n in $POLICY_NAMES; do [[ -f "$POL_DIR/$n.hcl.tmpl" ]] || { echo "error: missing $POL_DIR/$n.hcl.tmpl" >&2; exit 1; }; done
 
 if [[ "$DRY" -eq 1 ]]; then
