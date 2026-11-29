@@ -1,6 +1,6 @@
 # caissa binary image used for all component agent pods.
 # Same binary as Guilhem — only the Farga project context differs.
-image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-3ceed1b
+image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-1812867
 # OpenBao image for the `fetch-tokens` initContainers (it provides the `bao` CLI). Pinned: `latest` is not
 # reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
 # the occitan chart's openbao.image.
