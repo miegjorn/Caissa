@@ -68,6 +68,7 @@ grep -qF "bao kv put secret/occitan/test value=- | BAO_TOKEN=$FAKE_TOKEN | stdin
 reset
 "$here/init-openbao.sh" >/dev/null 2>&1 || bad "init-openbao exited non-zero"
 no_secret_in_argv init-openbao "$FAKE_TOKEN" "$FAKE_UNSEAL"
+grep -q '^apply --server-side' "$LOG" && ! grep -q '^apply -f -' "$LOG" && ok "init-openbao: applied server-side (no last-applied annotation)" || bad "init-openbao: client-side apply"
 [[ "$(cat "$tmp/files/openbao.token" 2>/dev/null)" == "$FAKE_TOKEN" && "$(cat "$tmp/files/openbao.unseal-key" 2>/dev/null)" == "$FAKE_UNSEAL" ]] \
   && ok "init-openbao: the Secret receives the token and unseal key as files" || bad "init-openbao: Secret content wrong"
 grep -qF "bao secrets enable -path=secret kv-v2 | BAO_TOKEN=$FAKE_TOKEN" "$BAO_LOG" && ok "init-openbao: secrets enable ran with the token from stdin" || bad "init-openbao: secrets enable"
@@ -77,6 +78,8 @@ reset
 "$here/refresh-ghcr-creds.sh" >/dev/null 2>&1 && ok "refresh-ghcr-creds: exit 0" || bad "refresh-ghcr-creds exited non-zero"
 no_secret_in_argv refresh-ghcr-creds "$FAKE_TOKEN" "$FAKE_PAT"
 grep -q -- '--docker-password' "$LOG" && bad "refresh-ghcr-creds: still uses --docker-password" || ok "refresh-ghcr-creds: no --docker-password"
+grep -q -- '--type=kubernetes.io/dockerconfigjson' "$LOG" && ok "refresh-ghcr-creds: the Secret type is kubernetes.io/dockerconfigjson" || bad "refresh-ghcr-creds: wrong or missing --type"
+grep -qE '^apply --server-side --force-conflicts' "$LOG" && ok "refresh-ghcr-creds: applied server-side with --force-conflicts" || bad "refresh-ghcr-creds: not applied server-side"
 grep -q '^create secret generic ghcr-creds ' "$LOG" && ok "refresh-ghcr-creds: created secret ghcr-creds" || bad "refresh-ghcr-creds: no create secret generic ghcr-creds (script died early?)"
 grep -qF "bao kv get -field=value secret/occitan/ghcr | BAO_TOKEN=$FAKE_TOKEN" "$BAO_LOG" && ok "refresh-ghcr-creds: the OpenBao token reached bao via stdin" || bad "refresh-ghcr-creds: token not delivered"
 cfg="$tmp/files/ghcr-creds..dockerconfigjson"
@@ -100,6 +103,12 @@ assert base64.b64decode(d["auth"]).decode()==sys.argv[2]+":"+sys.argv[3]
 PY
 then ok "refresh-ghcr-creds: quotes and backslashes are escaped and round-trip"; else bad "refresh-ghcr-creds: JSON broken by special characters"; fi
 grep -qF -- "$WEIRD_PAT" "$LOG" && bad "refresh-ghcr-creds --from-env: PAT in argv" || ok "refresh-ghcr-creds --from-env: PAT not in argv"
+reset
+GHCR_PAT="$FAKE_PAT" "$here/refresh-ghcr-creds.sh" --from-env --username "" >/dev/null 2>"$tmp/err" && bad "an empty username was accepted" || { grep -q 'user .* is empty' "$tmp/err" && ok "refresh-ghcr-creds: an empty username is refused with a clear error"; } || bad "empty username error message"
+reset
+if GHCR_PAT=$'bad\xff\xfebytes' "$here/refresh-ghcr-creds.sh" --from-env >/dev/null 2>"$tmp/err"; then bad "invalid UTF-8 was accepted"
+elif grep -q "not valid UTF-8" "$tmp/err"; then ok "refresh-ghcr-creds: invalid UTF-8 is refused with a clear error"
+else bad "invalid UTF-8 refused without the expected message: $(head -c 200 "$tmp/err")"; fi
 reset
 GHCR_PAT=$'bad\nnewline' "$here/refresh-ghcr-creds.sh" --from-env >/dev/null 2>&1 && bad "a control character in the PAT was accepted" || ok "refresh-ghcr-creds: a control character in the PAT is refused"
 

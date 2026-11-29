@@ -95,6 +95,26 @@ for args in "deploy/charts/occitan" "deploy/charts/occitan --set gardian.tokenSt
 done
 if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"; else fail=1; fi
 
+step "OpenBao entrypoint behaviour (fake bao, offline): key on stdin, failed unseal fails the container (Caissa#91)"
+if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint test" >&2; fail=1; fi
+
+step "no --from-literal in scripts or install docs (a literal puts the value in kubectl's command line; Caissa#91)"
+hits="$(grep -rnE --include='*.sh' --include='*.md' -e '--from-literal' scripts docs/install.md | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh' || true)"
+if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
+
+step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
+ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"
+if [ -z "$ep" ]; then echo "FAIL: could not extract the OpenBao entrypoint from the render" >&2; fail=1
+else
+  # Comment lines are ignored. Any `operator unseal` invocation, or a sys/unseal write that is not fed by key=-, is a leak.
+  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#')"
+  if printf '%s\n' "$code" | grep -qE 'operator[[:space:]]+unseal'; then echo "FAIL: entrypoint uses 'bao operator unseal' (key in argv)" >&2; fail=1; fi
+  if printf '%s\n' "$code" | grep -E 'sys/unseal' | grep -vqE 'key=-'; then echo "FAIL: entrypoint writes sys/unseal without key=- (key in argv)" >&2; fail=1; fi
+  if ! printf '%s\n' "$code" | grep -qE 'sys/unseal key=-'; then echo "FAIL: entrypoint no longer unseals via 'sys/unseal key=-'" >&2; fail=1; fi
+  # Whatever follows `bao write sys/unseal` (minus the `< "$UNSEAL_FILE"` redirect) must not expand a variable or substitution.
+  if printf '%s\n' "$code" | grep -E 'bao write sys/unseal' | sed -E 's/< "\$UNSEAL_FILE"//; s/^.*bao write sys\/unseal//' | grep -qE '\$'; then echo "FAIL: entrypoint expands a variable on the unseal command line" >&2; fail=1; fi
+fi
+
 step "scoped OpenBao tokens for the fetch-tokens consumers (Caissa#86): no consumer may keep the root Secret once selected"
 tok_fail=0
 # every BAO_TOKEN env entry in a rendered chart, as the Secret name it reads
@@ -141,6 +161,16 @@ done
 check_chart deploy/charts/occitan --set openbaoKubernetesAuth.enabled=true
 [ "$ka_fail" -eq 0 ] || fail=1
 
+step "Caissa ships no competing ArgoCD root or project (Occitan is the single root; Caissa#129)"
+if grep -rlE '^kind: (AppProject)|name: occitan-root' deploy/argocd 2>/dev/null | grep -q .; then echo "FAIL: deploy/argocd defines an AppProject or occitan-root; Occitan owns those" >&2; fail=1
+else
+  # Occitan owns these: corrier fondament guilhem minio nervi occitan via deploy/apps/, and dispatcher + component-agents as manual-apply
+  # manifests in Occitan/deploy/apps-manual/ (applied by hand with kubectl apply -f)
+  owned="occitan guilhem minio fondament nervi corrier dispatcher component-agents"; bad_app=0
+  for f in deploy/argocd/apps/*.yaml; do [ -e "$f" ] || continue; n="$(awk '/^kind: Application/{k=1} k&&/^  name:/{print $2; exit}' "$f")"; for o in $owned; do [ "$n" = "$o" ] && { echo "FAIL: $f defines Application $n, which Occitan's root owns" >&2; bad_app=1; fail=1; }; done; done
+  [ "$bad_app" -eq 0 ] && echo "ok: no AppProject, no occitan-root, no Application owned by Occitan's root under deploy/argocd"
+fi
+
 step "anthropic.credentialType (Caissa#124): default unchanged, oauth makes the OAuth key required and the API key optional"
 ac_fail=0
 # optional flag of each credential env var, read within that variable's own block ("none" when the line is absent)
@@ -160,6 +190,17 @@ done
 
 step "seed-secret.sh: --field patches one field and keeps the others; put replaces (stubbed kubectl/bao, offline)"
 if ! scripts/test-seed-secret.sh; then echo "FAIL: seed-secret test" >&2; fail=1; fi
+
+step "element.homeserverBaseUrl: defaults to synapse.publicBaseurl, override changes only Element's base_url (Caissa#139)"
+el_fail=0
+bu() { grep -m1 '"base_url"' | sed -E 's/.*"base_url": *"([^"]*)".*/\1/'; }
+d="$(helm template ci deploy/charts/occitan | bu)"
+[ "$d" = "http://occitane.guilhem:8008" ] && echo "ok: default base_url is synapse.publicBaseurl ($d)" || { echo "FAIL: default element base_url is '$d'" >&2; el_fail=1; }
+o="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | bu)"
+[ "$o" = "http://localhost:8008" ] && echo "ok: element.homeserverBaseUrl overrides base_url" || { echo "FAIL: override base_url is '$o'" >&2; el_fail=1; }
+s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | grep -c 'public_baseurl: "http://occitane.guilhem:8008"\|public_baseurl: http://occitane.guilhem:8008')"
+[ "$s2" -ge 1 ] && echo "ok: Synapse's public_baseurl is untouched by the override" || { echo "FAIL: Synapse public_baseurl changed or not found" >&2; el_fail=1; }
+[ "$el_fail" -eq 0 ] || fail=1
 
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e

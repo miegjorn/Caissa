@@ -256,6 +256,11 @@ element:
   replicas: 1
   port: 80
   brand: "Occitan"
+  # Homeserver URL the Element web client is preconfigured with (its config.json `base_url`). Empty = use `synapse.publicBaseurl`
+  # (unchanged default). The browser must be able to resolve it: `http://occitane.guilhem:8008` does not resolve from a Windows
+  # browser, so on a kind or WSL local test set this to `http://localhost:8008` (with the Synapse port-forwarded). `synapse.publicBaseurl`
+  # is deliberately separate: Synapse uses it as its own public_baseurl.
+  homeserverBaseUrl: ""
 # ─── Matrix Bootstrap Job ────────────────────────────────────────────────────
 matrixBootstrap:
   # Lean CLI image (just the caissa binary, no agent sandbox) -- the same

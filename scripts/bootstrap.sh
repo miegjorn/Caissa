@@ -155,11 +155,10 @@ else
   yellow "After OpenBao is live, store it there and use: scripts/refresh-ghcr-creds.sh"
 fi
 
-# ─── ArgoCD: bootstrap project + root app ────────────────────────────────────
-blue "Applying ArgoCD project and root app..."
-kubectl apply -f deploy/argocd/project.yaml
-kubectl apply -f deploy/argocd/root-app.yaml
-green "Root app applied — ArgoCD will now sync occitan + guilhem from git"
+# ─── ArgoCD: the GitOps root lives in the Occitan repo ───────────────────────
+# Caissa no longer ships a root app or AppProject (Caissa#129): two roots collide by Application/AppProject name.
+yellow "Not applying a root app from Caissa. Bootstrap the GitOps root from the Occitan repo: bootstrap/argocd-bootstrap.sh"
+yellow "(miegjorn/Occitan, the single root); ArgoCD then syncs occitan, guilhem, minio, fondament, nervi and corrier."
 
 # ─── ArgoCD admin password ───────────────────────────────────────────────────
 echo ""
