@@ -188,6 +188,17 @@ for chart in guilhem component-agents dispatcher; do
 done
 [ "$ac_fail" -eq 0 ] || fail=1
 
+step "element.homeserverBaseUrl: defaults to synapse.publicBaseurl, override changes only Element's base_url (Caissa#139)"
+el_fail=0
+bu() { grep -m1 '"base_url"' | sed -E 's/.*"base_url": *"([^"]*)".*/\1/'; }
+d="$(helm template ci deploy/charts/occitan | bu)"
+[ "$d" = "http://occitane.guilhem:8008" ] && echo "ok: default base_url is synapse.publicBaseurl ($d)" || { echo "FAIL: default element base_url is '$d'" >&2; el_fail=1; }
+o="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | bu)"
+[ "$o" = "http://localhost:8008" ] && echo "ok: element.homeserverBaseUrl overrides base_url" || { echo "FAIL: override base_url is '$o'" >&2; el_fail=1; }
+s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | grep -c 'public_baseurl: "http://occitane.guilhem:8008"\|public_baseurl: http://occitane.guilhem:8008')"
+[ "$s2" -ge 1 ] && echo "ok: Synapse's public_baseurl is untouched by the override" || { echo "FAIL: Synapse public_baseurl changed or not found" >&2; el_fail=1; }
+[ "$el_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)

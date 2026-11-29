@@ -10,7 +10,7 @@ data:
     {
       "default_server_config": {
         "m.homeserver": {
-          "base_url": {{ .Values.synapse.publicBaseurl | quote }}
+          "base_url": {{ default .Values.synapse.publicBaseurl .Values.element.homeserverBaseUrl | quote }}
         }
       },
       "disable_custom_urls": false,
