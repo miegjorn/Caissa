@@ -114,6 +114,14 @@ if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-t
 step "verify-gardian-networkpolicy.sh decision logic (stubbed kubectl, offline)"
 if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardian-networkpolicy test" >&2; fail=1; fi
 
+step "OpenBao policy templates: provisioner-read is one exact read path; the token store has no data-path delete (Caissa#106)"
+pf=deploy/openbao/policies/provisioner-read.hcl.tmpl
+code="$(grep -vE '^[[:space:]]*#' "$pf")"
+{ [ "$(grep -c '^path ' <<<"$code")" -eq 1 ] && ! grep -q '\*' <<<"$code" && grep -q 'capabilities = \["read"\]' <<<"$code" && ! grep -qE 'list|metadata|create|update|delete|sudo' <<<"$code"; } \
+  && echo "ok: provisioner-read is a single exact read-only path (no wildcard, no list, no metadata)" || { echo "FAIL: $pf is not a single exact read-only path" >&2; fail=1; }
+ts="$(grep -vE '^[[:space:]]*#' deploy/openbao/policies/gardian-token-store.hcl.tmpl)"
+awk '/__PREFIX__\/\*" \{/{f=1} f&&/capabilities/{print; f=0}' <<<"$ts" | head -1 | grep -q 'delete' && { echo "FAIL: the token store grants delete on the data path" >&2; fail=1; } || echo "ok: the token store grants no delete on the data path"
+
 step "setup-openbao-kubernetes-auth.sh (stubbed kubectl/bao, offline)"
 if ! scripts/test-setup-openbao-kubernetes-auth.sh; then echo "FAIL: setup-openbao-kubernetes-auth test" >&2; fail=1; fi
 

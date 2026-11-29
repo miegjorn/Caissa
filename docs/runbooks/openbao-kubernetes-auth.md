@@ -36,4 +36,4 @@ the default ServiceAccount (another restart/unseal). The ClusterRoleBinding disa
 - Offline tests use stubs: they prove the script's arguments, idempotence and token handling, not that OpenBao accepts them.
   Step 5 is the real test.
 - The `guilhem` role is only created when the policy `consumer-guilhem-read` exists (Caissa#86); the script will not give it a wider one.
-- Policy for the Gardian token store and the rest of C3 is Caissa#106.
+- Policies are versioned in `deploy/openbao/policies/*.hcl.tmpl` and all three (`provisioner-read`, `gardian-token-store`, `gardian-read`) are applied by the bootstrap; only `provisioner-read` is attached to a role. Switching Gardian's `BAO_TOKEN` to a scoped token is Caissa#87/#101.

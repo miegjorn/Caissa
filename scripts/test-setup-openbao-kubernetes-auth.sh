@@ -24,6 +24,7 @@ S="$T/state"; in="$(cat 2>/dev/null || true)"
 echo "bao $*" >> "$T/bao.log"
 case "$1 $2" in
   "policy write") printf '%s' "$in" > "$S/pol.$3" ;;
+  "policy list") ls "$S" | sed -n 's/^pol\.//p' ;;
   "policy read") [ -f "$S/pol.$3" ] || exit 2 ;;
   "auth list") if [ -f "$S/auth.kubernetes" ]; then echo '{"kubernetes/": {"type":"kubernetes"}, "token/": {}}'; else echo '{"token/": {}}'; fi ;;
   "auth enable") echo "enable $3" >> "$T/enables.log"; : > "$S/auth.kubernetes" ;;
@@ -45,7 +46,11 @@ run() { scripts/setup-openbao-kubernetes-auth.sh "$@" >"$T/out" 2>&1 && return 0
 
 reset; run && ok "first run: exit 0" || { bad "first run failed"; cat "$T/out" >&2; }
 [ "$(wc -l < "$T/enables.log")" -eq 1 ] && ok "auth enable kubernetes ran once" || bad "auth enable count"
-grep -qxF 'path "secret/data/occitan/synapse-admin-token" {' "$T/state/pol.provisioner-read" && [ "$(grep -c '^path ' "$T/state/pol.provisioner-read")" -eq 1 ] && ! grep -q '\*' <(grep -vE '^#' "$T/state/pol.provisioner-read") && ok "provisioner-read grants ONE exact path (synapse-admin-token), no wildcard" || bad "provisioner policy path"
+grep -qxF 'path "secret/data/occitan/synapse-admin-token" {' "$T/state/pol.provisioner-read" && [ "$(grep -c '^path ' "$T/state/pol.provisioner-read")" -eq 1 ] && ! grep -vE '^#' "$T/state/pol.provisioner-read" | grep -q '\*' && ok "provisioner-read grants ONE exact path (synapse-admin-token), no wildcard" || bad "provisioner policy path"
+grep -q 'capabilities = \["create", "read", "update"\]' "$T/state/pol.gardian-token-store" && grep -q 'secret/metadata/_gardian/tokens/\*' "$T/state/pol.gardian-token-store" && ! grep -vE '^#' "$T/state/pol.gardian-token-store" | grep -q 'secret/data/occitan' && ok "gardian-token-store is rendered from the versioned template (create/read/update on the data path; metadata read/list/delete)" || bad "gardian-token-store policy"
+grep -q 'secret/data/occitan/\*' "$T/state/pol.gardian-read" && ok "gardian-read is rendered from the versioned template" || bad "gardian-read policy"
+grep -q 'ok: policy gardian-read is listed' "$T/out" && grep -q 'ok: policy provisioner-read is listed' "$T/out" && grep -q 'ok: policy gardian-token-store is listed' "$T/out" && ok "self-check: all three policies are listed" || bad "policy list check"
+grep -h 'token_policies' "$T"/state/role.* | grep -q 'gardian' && bad "a gardian policy was attached to a Kubernetes-auth role" || ok "no Kubernetes-auth role carries a gardian-* policy"
 if [ "$(grep -c 'capabilities' "$T/state/pol.provisioner-read")" -eq 1 ] && grep -q 'capabilities = \["read"\]' "$T/state/pol.provisioner-read" && ! grep -vE '^#' "$T/state/pol.provisioner-read" | grep -qE 'list|metadata|create|update|delete|sudo|sys/'; then ok "provisioner-read is read-only: no list, metadata, write or sys/"; else bad "provisioner policy too wide"; fi
 grep -q 'bound_service_account_names=charradissa-provisioner bound_service_account_namespaces=occitan-system token_policies=provisioner-read token_ttl=15m' "$T/state/role.charradissa-provisioner" && ok "role charradissa-provisioner is bound to its SA name AND namespace with a 15m TTL" || bad "charradissa role: $(cat "$T/state/role.charradissa-provisioner" 2>/dev/null)"
 [ ! -e "$T/state/role.guilhem" ] && grep -q 'warning: policy consumer-guilhem-read does not exist' "$T/out" && ok "guilhem role is skipped with a warning while its policy does not exist (no wider policy substituted)" || bad "guilhem role should be skipped"
