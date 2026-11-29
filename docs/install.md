@@ -259,7 +259,7 @@ Gardian fronts these: with `BAO_ADDR=http://openbao:8200` set (it is, in values.
 ```bash
 GPOD=$(kubectl get pod -n occitan-system -l app.kubernetes.io/name=gardian -o name | head -1)
 kubectl exec -n occitan-system "$GPOD" -- sh -c \
-  'curl -s -H "X-Vault-Token: $BAO_TOKEN" http://openbao:8200/v1/secret/data/occitan/anthropic' \
+  'printf "header = \"X-Vault-Token: %s\"\n" "$BAO_TOKEN" | curl -s -K - http://openbao:8200/v1/secret/data/occitan/anthropic' \
   | python3 -c "import sys,json;print('len', len(json.load(sys.stdin)['data']['data']['value']))"
 ```
 
