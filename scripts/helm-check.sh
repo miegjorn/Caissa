@@ -326,6 +326,13 @@ print("\n".join(bad)); sys.exit(1 if bad else 0)
 done
 [ "$sw_fail" -eq 0 ] || fail=1
 
+step "component-agents: fargaProject override (Caissa#164)"
+fp_def="$(helm template ci deploy/charts/component-agents | grep -A1 'name: FARGA_PROJECT' | grep -c 'value: "occitan"' || true)"
+fp_on="$(helm template ci deploy/charts/component-agents --set fargaProject=occitan | grep -A1 'name: FARGA_PROJECT' | grep -c 'value: "occitan"' || true)"
+fp_all="$(helm template ci deploy/charts/component-agents --set fargaProject=occitan | grep -c 'name: FARGA_PROJECT')"
+{ [ "$fp_def" -eq 0 ] && [ "$fp_on" -eq "$fp_all" ] && [ "$fp_all" -ge 16 ]; } \
+  && echo "ok: FARGA_PROJECT defaults to each agent's name and fargaProject=occitan overrides all $fp_all sites" || { echo "FAIL: fargaProject override (default occitan=$fp_def, overridden=$fp_on of $fp_all)" >&2; fail=1; }
+
 step "Namespaces and stateful PVCs must not be pruned or deleted with the Application (Caissa#130)"
 pp_fail=0
 for flags in "" "--set authentik.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true"; do

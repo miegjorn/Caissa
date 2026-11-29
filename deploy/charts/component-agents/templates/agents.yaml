@@ -120,7 +120,7 @@ spec:
                   key: token
                   optional: true
             - name: FARGA_PROJECT
-              value: {{ .name | quote }}
+              value: {{ default .name $.Values.fargaProject | quote }}
             - name: FONDAMENT_URL
               value: {{ $.Values.fondament.url | quote }}
             - name: ANTHROPIC_API_KEY
@@ -427,7 +427,7 @@ spec:
                       key: token
                       optional: true
                 - name: FARGA_PROJECT
-                  value: {{ .name | quote }}
+                  value: {{ default .name $.Values.fargaProject | quote }}
                 - name: ANTHROPIC_API_KEY
                   valueFrom:
                     secretKeyRef:
