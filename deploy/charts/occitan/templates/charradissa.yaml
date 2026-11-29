@@ -57,6 +57,10 @@ spec:
       labels:
         {{- include "occitan.selectorLabels" (dict "component" "charradissa" "context" .) | nindent 8 }}
     spec:
+      {{- if .Values.openbaoKubernetesAuth.enabled }}
+      # The identity an OpenBao Kubernetes-auth role binds to (Caissa#104/#105). No RBAC is granted to it.
+      serviceAccountName: charradissa-provisioner
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
