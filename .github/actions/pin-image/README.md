@@ -22,10 +22,7 @@ and the action version is the one on Caissa's `main`:
     runs-on: ubuntu-latest
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # REQUIRED, and only the caller can set it: pins run one at a time and are never cancelled midway.
-    concurrency:
-      group: update-caissa-farga
-      cancel-in-progress: false
+    # No `concurrency:` group here, on purpose (see "Concurrency" below).
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,8 +47,19 @@ For a pin that is part of a longer value (for example Fondament's guilhem sandbo
 
 ## Moving a repo over
 Each service repo's session replaces its inline job with the snippet above (Gardian, Charradissa, Fondament and Corrier first;
-nervi pins in its own repo and follows). Keep the `concurrency` block: without it two runs can still interleave their pushes (the
-retry recovers, but the order is then arrival order).
+nervi pins in its own repo and follows). Drop any `concurrency` block the old job had.
+
+## Concurrency: do not add a group
+The action is safe when several pin jobs overlap, and a `concurrency` group on the calling job can make things worse:
+- Every attempt starts from Caissa's current `main` and re-runs the ancestry check, so overlapping jobs converge on the newest pin in
+  either order: if the older job pushes first, the newer one is rejected, retries, sees `ahead` and pins; if the newer pushes first, the
+  older one's retry sees `behind` and leaves it alone.
+- GitHub keeps only **one pending job per group** and replaces it with the newest arrival. A late-arriving older job can therefore
+  replace a pending newer one, and the newer pin never runs; the guard cannot help a job that does not run.
+- The limit that remains is the push retry: pushes to Caissa `main` from every repo contend, and the retry is bounded (`attempts`,
+  default 5). For a busy repo set `attempts: 10`. A job that exhausts them fails loudly; re-run it.
+
+(An earlier version of this README required a group. It was wrong, and it was found by Fondament's review of its own workflows.)
 
 ## Tests
 `scripts/test-pin-image-action.sh` (run by `scripts/helm-check.sh`) uses a bare repository and a stub `gh`.

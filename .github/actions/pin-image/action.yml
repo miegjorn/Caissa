@@ -1,8 +1,9 @@
 name: Pin an image tag in Caissa
 description: >-
   Ordered, race-safe pin of a service image tag into a Caissa values file (Caissa#163). Run it from a checkout of Caissa's
-  main. Callers MUST add job-level `concurrency: {group: update-caissa-<service>, cancel-in-progress: false}`: an action
-  cannot set it. Never overwrites a newer pin; fails (never overwrites) when the pinned commit is unknown.
+  main. Do NOT add a job-level `concurrency` group to the calling job: it is not needed and can drop a newer pin (GitHub keeps one
+  pending job per group and replaces it with the newest arrival, so a late older job can displace a newer one). The action is safe
+  without it. Never overwrites a newer pin; fails (never overwrites) when the pinned commit is unknown.
 inputs:
   service-repo:
     description: owner/name of the service repo whose build is pinned (used for the compare API)

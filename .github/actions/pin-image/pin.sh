@@ -19,7 +19,8 @@
 #   `behind`/`diverged` leaves the pin alone and exits 0. An UNKNOWN pinned commit (not in the service repo, or no sha in the
 #   value) FAILS rather than overwrites, unless PIN_ALLOW_UNKNOWN=1 (first pin of a placeholder);
 # - a missing/renamed key fails (never creates one); the edit is verified after writing;
-# - concurrency is the CALLER's job: an action cannot set it. Add job-level `concurrency: {group: ..., cancel-in-progress: false}`.
+# - no concurrency group is needed or wanted: every attempt restarts from main and re-checks ancestry, so overlapping jobs converge on the
+#   newest pin, and a group's single pending slot can drop a newer job. See README.md ("Concurrency").
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 : "${PIN_SERVICE_REPO:?}" "${PIN_SHA:?}" "${PIN_VALUES_PATH:?}" "${PIN_FILE:?}" "${PIN_SCOPE:?}"
