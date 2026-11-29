@@ -385,6 +385,15 @@ print("\n".join(bad)); sys.exit(1 if bad else 0)
 done
 [ "$pp_fail" -eq 0 ] || fail=1
 
+step "synapse/element Service types are configurable, default unchanged (Caissa#132)"
+st_fail=0
+st_def="$(helm template ci deploy/charts/occitan | awk 'BEGIN{RS="\n---\n"} /\nkind: Service\n/ && /\n  name: (synapse|element)\n/ {print}' | grep -c '^  type: LoadBalancer')"
+[ "$st_def" -eq 2 ] && echo "ok: the default synapse and element Services stay LoadBalancer" || { echo "FAIL: default Service types changed ($st_def of 2 are LoadBalancer)" >&2; st_fail=1; }
+st_set="$(helm template ci deploy/charts/occitan --set synapse.service.type=ClusterIP --set element.service.type=NodePort | awk 'BEGIN{RS="\n---\n"} /\nkind: Service\n/ && /\n  name: (synapse|element)\n/ {print}' | grep '^  type:' | sort | tr '\n' ' ')"
+[ "$st_set" = "  type: ClusterIP   type: NodePort " ] && echo "ok: the configured types render for both Services" || { echo "FAIL: configured types render as '$st_set'" >&2; st_fail=1; }
+helm template ci deploy/charts/occitan --set synapse.service.type=Bogus >/dev/null 2>&1 && { echo "FAIL: an invalid Service type rendered" >&2; st_fail=1; } || echo "ok: an invalid Service type fails the render"
+[ "$st_fail" -eq 0 ] || fail=1
+
 step "Charradissa default agent route is blank (Caissa#157)"
 cd_cm="$(helm template ci deploy/charts/occitan | awk 'BEGIN{RS="\n---\n"} /kind: ConfigMap/ && /name: charradissa-config/ {print}')"
 grep -qE '^    \[agents\]$' <<<"$cd_cm" && [ "$(awk '/^    \[agents\]$/{f=1;next} f&&/^    default = /{print;exit}' <<<"$cd_cm")" = '    default = ""' ] \

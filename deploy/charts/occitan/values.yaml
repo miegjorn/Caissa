@@ -254,6 +254,11 @@ synapse:
   # Registration is open by default for local dev. Disable in production:
   enableRegistration: true
   reportStats: false
+  # Service type for the `synapse` Service: LoadBalancer (default, unchanged), ClusterIP or NodePort. On kind a LoadBalancer never gets
+  # an address and stays Progressing in ArgoCD; ClusterIP/NodePort avoids that. `kubectl port-forward svc/synapse` works with every
+  # type. Changing it on a live cluster rewrites the Service (see docs/runbooks/service-types.md).
+  service:
+    type: LoadBalancer
 # ─── Kroki (server-side diagram rendering) ────────────────────────────────────
 kroki:
   enabled: true
@@ -284,6 +289,9 @@ element:
   # browser, so on a kind or WSL local test set this to `http://localhost:8008` (with the Synapse port-forwarded). `synapse.publicBaseurl`
   # is deliberately separate: Synapse uses it as its own public_baseurl.
   homeserverBaseUrl: ""
+  # Service type for the `element` Service (same values and caveats as synapse.service.type).
+  service:
+    type: LoadBalancer
 # ─── Matrix Bootstrap Job ────────────────────────────────────────────────────
 matrixBootstrap:
   # Lean CLI image (just the caissa binary, no agent sandbox) -- the same

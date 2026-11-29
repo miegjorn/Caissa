@@ -307,7 +307,7 @@ metadata:
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
 spec:
-  type: LoadBalancer
+  type: {{ include "occitan.serviceType" (.Values.synapse.service).type }}
   selector:
     {{- include "occitan.selectorLabels" (dict "component" "synapse" "context" .) | nindent 4 }}
   ports:
