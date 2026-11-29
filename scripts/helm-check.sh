@@ -192,6 +192,20 @@ for chart in guilhem component-agents dispatcher; do
 done
 [ "$ac_fail" -eq 0 ] || fail=1
 
+step "per-component agent tokens (Caissa#117): off by default, one Secret per agent when on, a renewal CronJob per listed component"
+pc_fail=0
+pc="$(helm template ci deploy/charts/component-agents --set openbaoTokenPerComponent=true --set openbaoJobsTokenSecret=openbao-token-jobs | bao_secret_names | sort -u | tr '\n' ' ')"
+case "$pc" in *"openbao-token-agent-nervi "*"openbao-token-agent-gardian "*|*"openbao-token-agent-gardian "*"openbao-token-agent-nervi "*) echo "ok: per-component mode: each agent reads openbao-token-agent-<name>" ;; *) echo "FAIL: per-component Secrets are '[$pc]'" >&2; pc_fail=1 ;; esac
+case "$pc" in *"openbao "*|*"openbao-token-agents "*) echo "FAIL: per-component mode (with the jobs token set) still references the root or the shared agents Secret: [$pc]" >&2; pc_fail=1 ;; *) echo "ok: per-component mode references no shared token" ;; esac
+rc_n="$(helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set 'openbaoTokens.renew.components={nervi,farga}' | grep -c '^  name: openbao-token-renew-agent-')"
+[ "$rc_n" -eq 2 ] && echo "ok: a renewal CronJob per listed component" || { echo "FAIL: expected 2 per-component renewal CronJobs, found $rc_n" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/component-agents --set openbaoTokenPerComponent=true 2>&1 || true)"
+grep -q 'needs openbaoJobsTokenSecret' <<<"$out" && echo "ok: per-component mode with the default (root) jobs token fails the render" || { echo "FAIL: per-component + root jobs token renders" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/occitan --set 'openbaoTokens.renew.components={nervi}' 2>&1 || true)"
+grep -q 'nothing would renew' <<<"$out" && echo "ok: renew.components without openbaoTokens.enabled fails the render" || { echo "FAIL: renew.components with the flag off renders" >&2; pc_fail=1; }
+helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set 'openbaoTokens.renew.components={nervi,nervi}' | grep -c '^  name: openbao-token-renew-agent-' | grep -qx 1 && echo "ok: duplicate components render one CronJob" || { echo "FAIL: duplicate components not deduped" >&2; pc_fail=1; }
+[ "$pc_fail" -eq 0 ] || fail=1
+
 step "seed-secret.sh: --field patches one field and keeps the others; put replaces (stubbed kubectl/bao, offline)"
 if ! scripts/test-seed-secret.sh; then echo "FAIL: seed-secret test" >&2; fail=1; fi
 
