@@ -187,9 +187,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.MIEGJORN_CI_TOKEN }}
 
-      - name: Build guilhem sandbox image
-        run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament
-
       # The tag records BOTH commits: guilhem-sha-<caissa7>-<fondament7>, so a build with a newer Fondament gets a new tag and the pin changes.
       # ONE derivation feeds both the pushed tag and the pin (the pin step takes the same full shas), and both parts are validated:
       # an empty Fondament part would otherwise push `guilhem-sha-<c7>-` and pin a tag that was never pushed. Tested by
@@ -206,8 +203,22 @@ jobs:
           {
             echo "tag=guilhem-sha-${C7}-${F7}"
             echo "caissa=${CAISSA}"
+            echo "caissa7=${C7}"
             echo "fondament=${FONDAMENT}"
           } >> "$GITHUB_OUTPUT"
+
+      # The caissa binary baked into the image comes from the image this run's own `build` job just pushed (sha-<7> of this commit), not from
+      # whatever `:latest` is at that moment, so the sha in the guilhem tag identifies the binary inside (Caissa#172 F4). On pull requests the
+      # `build` job pushes nothing, so they keep `:latest`.
+      - name: Build guilhem sandbox image
+        if: github.event_name != 'pull_request'
+        env:
+          CAISSA7: ${{ steps.tag.outputs.caissa7 }}
+        run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament --caissa-image "ghcr.io/miegjorn/caissa:sha-${CAISSA7}"
+
+      - name: Build guilhem sandbox image (pull request, :latest base)
+        if: github.event_name == 'pull_request'
+        run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament
 
       - name: Tag and push
         if: github.event_name != 'pull_request'

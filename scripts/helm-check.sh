@@ -312,8 +312,23 @@ rm -rf "$yd"
 step "build-guilhem: single writer of the guilhem image (Caissa#172)"
 bg_fail=0
 bw=.github/workflows/build.yml
-# The dispatch path is deliberately NOT live: it needs a design decision first (docs/runbooks/guilhem-image-pipeline.md). Fail if it appears by accident.
-grep -qE '^  repository_dispatch:' "$bw" && { echo "FAIL: build.yml has a repository_dispatch trigger; the dispatch path needs the agreed design first (Caissa#172)" >&2; bg_fail=1; } || echo "ok: build.yml has no repository_dispatch trigger yet (push path only)"
+# The Fondament SENDER (repository_dispatch) is deliberately not live yet: it is added with its own review after a real manual run of
+# build-guilhem-dispatch.yml (docs/runbooks/guilhem-image-pipeline.md). Fail if a trigger appears in ANY workflow by accident.
+if grep -lE '^\s*repository_dispatch:' .github/workflows/*.yml >/dev/null 2>&1; then echo "FAIL: a workflow has a repository_dispatch trigger: $(grep -lE '^\s*repository_dispatch:' .github/workflows/*.yml | tr '\n' ' ') (Caissa#172: the sender is not agreed yet)" >&2; bg_fail=1
+else echo "ok: no workflow has a repository_dispatch trigger yet"; fi
+# the push path passes the exact caissa image its own build job pushed, only on non-PR runs; PRs keep :latest
+{ grep -q -- '--caissa-image "ghcr.io/miegjorn/caissa:sha-${CAISSA7}"' "$bw" && grep -B3 -- '--caissa-image "ghcr.io/miegjorn/caissa:sha-${CAISSA7}"' "$bw" | grep -q 'CAISSA7: ${{ steps.tag.outputs.caissa7 }}' \
+  && grep -B6 -- '--caissa-image "ghcr.io/miegjorn/caissa:sha-${CAISSA7}"' "$bw" | grep -q "if: github.event_name != 'pull_request'"; } \
+  && echo "ok: build.yml builds the guilhem image on the caissa image its build job pushed (non-PR runs)" || { echo "FAIL: build.yml does not pass --caissa-image on non-PR runs" >&2; bg_fail=1; }
+dw=.github/workflows/build-guilhem-dispatch.yml
+[ -f "$dw" ] || { echo "FAIL: $dw is missing" >&2; bg_fail=1; }
+dtrig="$(awk '/^on:/{f=1;next} f&&/^[a-z]/{exit} f' "$dw" | grep -E '^  [a-z_]+:' | tr -d ' :\n')"
+[ "$dtrig" = "workflow_dispatch" ] && echo "ok: build-guilhem-dispatch.yml triggers on workflow_dispatch only" || { echo "FAIL: build-guilhem-dispatch.yml triggers are '$dtrig', expected only workflow_dispatch" >&2; bg_fail=1; }
+{ grep -q "if: github.ref == 'refs/heads/main'" "$dw" && grep -q 'group: build-guilhem-dispatch' "$dw" && grep -q 'cancel-in-progress: false' "$dw" \
+  && grep -q -- '--guilhem-only "$BASE" "$FONDAMENT"' "$dw" && grep -q 'git checkout --detach "$BASE"' "$dw" && grep -q -- '--caissa-image "ghcr.io/miegjorn/caissa:sha-${BASE7}"' "$dw"; } \
+  && echo "ok: the dispatch workflow runs on main only, is serialized, builds from the base commit on the deployed caissa image and pins with --guilhem-only" || { echo "FAIL: build-guilhem-dispatch.yml lost a required property" >&2; bg_fail=1; }
+{ ! grep -qE 'client_payload|github\.event\.inputs|inputs\.' "$dw"; } && echo "ok: the dispatch workflow reads no event payload or input" || { echo "FAIL: build-guilhem-dispatch.yml reads an event payload or input" >&2; bg_fail=1; }
+[ "$(grep -c 'ref: main' "$dw")" -ge 5 ] && echo "ok: every checkout in the dispatch workflow is explicit about ref: main" || { echo "FAIL: the dispatch workflow has a checkout without ref: main" >&2; bg_fail=1; }
 grep -q "'caissa-core/\*\*'" "$bw" && echo "ok: caissa-core changes trigger the build" || { echo "FAIL: build.yml path filters lack caissa-core/**" >&2; bg_fail=1; }
 scripts/test-build-guilhem-tag.sh || bg_fail=1
 bgj="$(awk '/^  build-guilhem:/{f=1;next} f&&/^  [a-z]/{exit} f' "$bw")"

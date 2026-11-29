@@ -22,8 +22,22 @@ While Fondament's stopgap (the pin action with `allow-unknown-pin`) still writes
 guard never reads the guilhem tag, and the next Caissa pin replaces whatever value is there (plain or combined) in all three files. Fondament's
 action fails closed (no pin written) if `allow-unknown-pin` is removed before it stops pinning.
 
-## Not live yet: the dispatch path
-Fondament changing without a Caissa push should rebuild and re-pin the image. That path (`repository_dispatch`, event `fondament-updated`) is
-**not enabled**: it has open design questions (serializing across the `build` job, a dispatch must touch only the guilhem pins and not the caissa
-image pins, and the image's Caissa binary must come from `caissa:sha-<caissa7>`, not `caissa:latest`). `scripts/helm-check.sh` fails if a
-`repository_dispatch` trigger appears before that design is agreed. Contract once enabled: the event carries no payload that any step reads.
+## The binary inside the image
+`build.yml` builds the guilhem image `FROM ghcr.io/miegjorn/caissa:sha-<caissa7>`, the image its own `build` job just pushed
+(`caissa build guilhem --caissa-image ...`), so the sha in the tag identifies the binary inside. Pull requests push no caissa image and keep `:latest`.
+
+## Rebuilding for a Fondament change: `build-guilhem-dispatch.yml`
+For a Fondament change with no Caissa push. **Manual (`workflow_dispatch`) only for now.**
+- The base is the commit of the currently pinned caissa image (`tickPoller.imageTag`), not main's HEAD (usually a bot pin commit with no
+  image). The build checks that commit out, so the Dockerfile, the staged files and the binary agree, and takes Fondament, Amassada, Corrier
+  and nervi at `main` now. Tag: `guilhem-sha-<base7>-<fondament7>`.
+- It pins **only** the three guilhem tags (`ci-pin-images.sh --guilhem-only`): the `caissa` image pins (dispatcher, tick poller, minters,
+  matrixBootstrap) do not move, so nothing but what shares the guilhem image rolls.
+- **Stale base:** if the pinned caissa image moved while this ran, the pin step fails with "stale base" and pins nothing. Re-run it (it will
+  use the new base). A normal Caissa push build already brings the Fondament main of its own start.
+- Serialized on its own (group `build-guilhem-dispatch`, never cancelled), main only, and it reads no event payload or input.
+
+## Not live yet: the Fondament sender
+Fondament sending `repository_dispatch` (event `fondament-updated`) to trigger the rebuild is **not enabled**. It is added after a real
+manual run of the workflow above, with its own review, as a trigger on `build-guilhem-dispatch.yml` only. Until then `scripts/helm-check.sh`
+fails if any workflow has a `repository_dispatch` trigger. Contract once enabled: the event carries no payload that any step reads.

@@ -1,0 +1,135 @@
+name: Rebuild guilhem image (Fondament change)
+
+# Rebuilds and re-pins ONLY the guilhem sandbox image when Fondament's definitions changed without a Caissa push (Caissa#172).
+# The image is (the caissa binary that is DEPLOYED) + (Fondament main now): the base is the commit of the currently pinned caissa image
+# (`tickPoller.imageTag`), never main's HEAD (usually a bot pin commit with no image), and the build runs from that commit's sources so the
+# Dockerfile and the binary agree. Only the three guilhem pins move; the caissa image pins (dispatcher, tick poller, minters) do not, so nothing
+# else rolls. If the pinned caissa image moves while this builds, the pin step refuses ("stale base"); re-run.
+#
+# TRIGGER: workflow_dispatch only, to prove a real run first. The Fondament sender (repository_dispatch) is added later with its own review;
+# scripts/helm-check.sh fails if a repository_dispatch trigger appears in any workflow before then. This workflow reads NO event payload.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+# Serialized on its own: this build's content is "pinned caissa + Fondament main at START", so GitHub replacing a pending run with a newer one
+# loses nothing. cancel-in-progress stays false.
+concurrency:
+  group: build-guilhem-dispatch
+  cancel-in-progress: false
+
+jobs:
+  rebuild-guilhem:
+    runs-on: ubuntu-latest
+    # main only: a manual run from another branch must never push a pin to main
+    if: github.ref == 'refs/heads/main'
+    defaults:
+      run:
+        working-directory: Caissa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          path: Caissa
+          ref: main
+          fetch-depth: 0   # the pin step orders by ancestry and the base commit may be older than main
+
+      # The pin script is taken from main NOW and run from a copy: the build below checks out older sources, and the pin step resets the
+      # working tree to origin/main, which must not rewrite the script while bash is reading it.
+      - name: Keep main's pin script and read the base
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/ci-pin-images.sh "$RUNNER_TEMP/ci-pin-images.sh"
+          TAG="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: (sha-[0-9a-f]{7})( .*)?$/\1/p' deploy/charts/occitan/values.yaml | head -1)"
+          [[ "$TAG" =~ ^sha-[0-9a-f]{7}$ ]] || { echo "error: could not read the pinned caissa image tag (got '$TAG')" >&2; exit 1; }
+          BASE="$(git rev-parse --verify "${TAG#sha-}^{commit}")"
+          echo "pinned caissa image: $TAG (commit $BASE)"
+          { echo "base=${BASE}"; echo "base7=${TAG#sha-}"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/Fondament
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
+          ref: main
+          path: Fondament
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/Amassada
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false
+          ref: main
+          path: Amassada
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/Corrier
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false
+          ref: main
+          path: Corrier
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/nervi
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false
+          ref: main
+          path: nervi
+
+      # Build from the base commit's sources, so the Dockerfile, the staged files and the caissa binary (FROM caissa:sha-<base7>) agree.
+      - name: Check out the base commit
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: git checkout --detach "$BASE"
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.MIEGJORN_CI_TOKEN }}
+
+      - name: Build the guilhem sandbox image on the deployed caissa binary
+        env:
+          BASE7: ${{ steps.base.outputs.base7 }}
+        run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament --caissa-image "ghcr.io/miegjorn/caissa:sha-${BASE7}"
+
+      - name: Compute the image tag
+        id: tag
+        shell: bash
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          set -euo pipefail
+          FONDAMENT="$(git -C ../Fondament rev-parse HEAD)"
+          C7="${BASE:0:7}"; F7="${FONDAMENT:0:7}"
+          [[ "$C7" =~ ^[0-9a-f]{7}$ && "$F7" =~ ^[0-9a-f]{7}$ ]] || { echo "error: could not derive both commit shas (caissa='$C7' fondament='$F7')" >&2; exit 1; }
+          {
+            echo "tag=guilhem-sha-${C7}-${F7}"
+            echo "fondament=${FONDAMENT}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Tag and push
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:$TAG
+          docker push ghcr.io/miegjorn/caissa-sandbox:$TAG
+
+      - name: Pin ONLY the guilhem image
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+          FONDAMENT: ${{ steps.tag.outputs.fondament }}
+        run: bash "$RUNNER_TEMP/ci-pin-images.sh" --guilhem-only "$BASE" "$FONDAMENT"

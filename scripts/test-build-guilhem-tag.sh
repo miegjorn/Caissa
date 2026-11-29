@@ -33,7 +33,7 @@ run() { : > "$T/out"; ( cd "$T/ws/Caissa" && env GITHUB_OUTPUT="$T/out" bash "$T
 
 run && rc=0 || rc=$?
 [ "$rc" -eq 0 ] && grep -qx "tag=guilhem-sha-$(short "$C")-$(short "$F")" "$T/out" && ok "the tag is guilhem-sha-<caissa7>-<fondament7>, from the right directories" || { bad "tag output (rc=$rc): $(cat "$T/out" "$T/log")"; }
-grep -qx "caissa=$C" "$T/out" && grep -qx "fondament=$F" "$T/out" && ok "the full shas are output for the pin step (one derivation)" || bad "full sha outputs: $(cat "$T/out")"
+grep -qx "caissa=$C" "$T/out" && grep -qx "fondament=$F" "$T/out" && grep -qx "caissa7=$(short "$C")" "$T/out" && ok "the full shas and the 7-character caissa sha are output (one derivation)" || bad "sha outputs: $(cat "$T/out")"
 # the two checkouts must really be the ones read: a different Fondament HEAD changes only the second part
 ( cd "$T/ws/Fondament" && echo y >> f && git commit -qam c2 ); F2="$(git -C "$T/ws/Fondament" rev-parse HEAD)"
 run; grep -qx "tag=guilhem-sha-$(short "$C")-$(short "$F2")" "$T/out" && ok "a new Fondament commit changes the second part only" || bad "fondament change: $(cat "$T/out")"

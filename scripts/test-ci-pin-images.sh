@@ -106,6 +106,22 @@ for spec in "deploy/charts/guilhem/values.yaml:s/^image:/imageX:/" "deploy/chart
   git -C "$T/remote.git" update-ref refs/heads/main "$good"
 done
 
+# 3a6) --guilhem-only (the Fondament-change rebuild): only the three guilhem tags move; the caissa image pins do not; a stale base is refused
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F1" >/dev/null 2>&1 ); work
+occ_before="$(val deploy/charts/occitan/values.yaml | md5sum)"; disp_img_before="$(val deploy/charts/dispatcher/values.yaml | grep -v '^agentImage:' | md5sum)"
+( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" "$F2" >"$T/out" 2>&1 ) || { bad "--guilhem-only failed: $(cat "$T/out")"; }
+[ "$(sandbox)" = "guilhem-sha-$c7-bbbbbbb" ] && ok "--guilhem-only moves the guilhem tag to the new Fondament sha" || bad "guilhem-only tag: $(sandbox)"
+[ "$(val deploy/charts/component-agents/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1)" = "guilhem-sha-$c7-bbbbbbb" ] && ok "--guilhem-only moves component-agents too" || bad "guilhem-only component-agents"
+[ "$(val deploy/charts/occitan/values.yaml | md5sum)" = "$occ_before" ] && [ "$(val deploy/charts/dispatcher/values.yaml | grep -v '^agentImage:' | md5sum)" = "$disp_img_before" ] \
+  && ok "--guilhem-only does not touch the caissa image pins (occitan values and the dispatcher image are unchanged)" || bad "--guilhem-only changed caissa image pins"
+git -C "$T/remote.git" log -1 --format=%s main | grep -q 'update the guilhem image to' && ok "--guilhem-only has its own commit message" || bad "guilhem-only commit message: $(git -C "$T/remote.git" log -1 --format=%s main)"
+before="$(git -C "$T/remote.git" rev-parse main)"; work; ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" "$F2" >/dev/null 2>&1 )
+[ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "re-running --guilhem-only with the same shas changes nothing" || bad "guilhem-only rerun changed main"
+# stale base: the pinned caissa image is C2, so a build based on C1 is refused (fails, nothing pushed)
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C1" "ccccccc" >"$T/out" 2>&1 ) && bad "a stale base was pinned" || { grep -q 'stale base' "$T/out" && [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "a stale base (the pinned caissa image moved) is refused loudly and nothing is pushed"; } || bad "stale base: $(cat "$T/out")"
+( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" >"$T/out" 2>&1 ) && bad "--guilhem-only without a fondament sha was accepted" || ok "--guilhem-only without the fondament sha is refused"
+( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" "" >"$T/out" 2>&1 ) && bad "--guilhem-only with an empty fondament sha was accepted" || ok "--guilhem-only with an empty fondament sha is refused"
+
 # 3b) a renamed key must FAIL the step (not silently stay on an old sha), and nothing is pushed
 for spec in "deploy/charts/guilhem/values.yaml:s/^image:/imageX:/" "deploy/charts/component-agents/values.yaml:s/^image:/imageX:/" "deploy/charts/dispatcher/values.yaml:s/^agentImage:/agentImageX:/"; do
   f="${spec%%:*}"; expr="${spec#*:}"
