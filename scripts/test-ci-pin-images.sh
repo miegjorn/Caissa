@@ -122,6 +122,48 @@ work; ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C1" "ccccccc
 ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" >"$T/out" 2>&1 ) && bad "--guilhem-only without a fondament sha was accepted" || ok "--guilhem-only without the fondament sha is refused"
 ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" "" >"$T/out" 2>&1 ) && bad "--guilhem-only with an empty fondament sha was accepted" || ok "--guilhem-only with an empty fondament sha is refused"
 
+# 3a7) --guilhem-only must not touch ANY caissa image pin, even when they are OLDER than the base (mutation: also calling pin-caissa-image.sh must fail
+#      this test). Seed fargaWriteToken, matrixBootstrap, guilhem.caissaImage, the dispatcher image.tag and tickPoller (== the base) so that a
+#      pin-caissa-image run would visibly change four of them; then every file is byte-identical except the guilhem `image:` lines.
+git -C "$T/remote.git" update-ref refs/heads/main "$(git -C "$T/remote.git" rev-parse main)"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F1" >/dev/null 2>&1 ); work
+( cd "$T/w" && sed -E '/^fargaWriteToken:/,/^[a-zA-Z]/ s/^(  imageTag: ).*/\1sha-0000001/; /^matrixBootstrap:/,/^[a-zA-Z]/ s#^(  image: ghcr.io/miegjorn/caissa:).*#\1sha-0000002#' deploy/charts/occitan/values.yaml > o.n && mv o.n deploy/charts/occitan/values.yaml \
+  && sed -E 's#^(  caissaImage: ghcr.io/miegjorn/caissa:).*#\1sha-0000003#' deploy/charts/guilhem/values.yaml > g.n && mv g.n deploy/charts/guilhem/values.yaml \
+  && sed -E '/^image:/,/^[a-zA-Z]/ s/^(  tag: ).*/\1sha-0000004/' deploy/charts/dispatcher/values.yaml > d.n && mv d.n deploy/charts/dispatcher/values.yaml \
+  && git add -A && git commit -q -m "older caissa pins" && git push -q origin HEAD:main )
+snap() { for f in deploy/charts/occitan/values.yaml deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml deploy/charts/dispatcher/values.yaml; do echo "== $f"; val "$f" | grep -v -E '^(image|agentImage): .*caissa-sandbox:guilhem-sha-'; done | md5sum; }
+before_snap="$(snap)"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" "$F2" >"$T/out" 2>&1 ) || bad "--guilhem-only over older caissa pins failed: $(cat "$T/out")"
+[ "$(snap)" = "$before_snap" ] && ok "--guilhem-only leaves every other line of all four values files byte-identical (older caissa pins stay older)" || bad "--guilhem-only changed a line other than the guilhem image tags"
+[ "$(sandbox)" = "guilhem-sha-$c7-bbbbbbb" ] && ok "...and still moved the guilhem tag" || bad "guilhem-only did not move the tag over older pins"
+# the same seeded state under a NORMAL pin DOES change those lines (so the check above can fail)
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F2" >/dev/null 2>&1 )
+[ "$(snap)" != "$before_snap" ] && ok "(control) a normal pin does move the caissa image pins that --guilhem-only left alone" || bad "control: a normal pin changed nothing, the byte-identical check proves nothing"
+
+# 3a8) the stale-base check re-runs INSIDE the retry loop: the first push is rejected, a push build pins tickPoller in between, attempt 2 fails
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F1" >/dev/null 2>&1 )   # main: tick == C2
+rm -rf "$T/other"; git clone -q "$T/remote.git" "$T/other" 2>/dev/null
+cat > "$T/remote.git/hooks/pre-receive" <<HOOK
+#!/bin/sh
+if [ ! -e "$T/raced" ]; then
+  : > "$T/raced"
+  unset GIT_DIR GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PUSH_OPTION_COUNT   # a hook runs inside the bare repo's environment
+  ( cd "$T/other" && git pull -q origin main && sed -E '/^tickPoller:/,/^[a-zA-Z]/ s/^(  imageTag: )[^ #]+/\1sha-deadbee/' deploy/charts/occitan/values.yaml > o.n && mv o.n deploy/charts/occitan/values.yaml \
+    && git add -A && git commit -q -m "a push build pinned tickPoller" && git push -q origin HEAD:main ) >/dev/null 2>&1
+  echo "simulated race: a push build pinned in between" >&2; exit 1
+fi
+HOOK
+chmod +x "$T/remote.git/hooks/pre-receive"; rm -f "$T/raced"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" "$F2" >"$T/out" 2>&1 ) && bad "a base that went stale between attempts was pinned" || { grep -q 'stale base' "$T/out" && grep -q 'now sha-deadbee' "$T/out" && ok "the stale-base check re-runs on attempt 2 and refuses (a push build pinned in between)"; } || bad "stale base in the retry loop: $(cat "$T/out")"
+rm -f "$T/remote.git/hooks/pre-receive"
+# an empty or renamed tickPoller key can never pass the stale-base check
+for expr in 's/^tickPoller:/tickPollerX:/' '/^tickPoller:/,/^[a-zA-Z]/ s/^(  imageTag: )[^ #]+/\1latest/' '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: .*/  imageTag:/'; do
+  work; good="$(git -C "$T/remote.git" rev-parse main)"; ( cd "$T/w" && sed -E "$expr" deploy/charts/occitan/values.yaml > o.n && mv o.n deploy/charts/occitan/values.yaml && git add -A && git commit -q -m mutate && git push -q origin HEAD:main )
+  before="$(git -C "$T/remote.git" rev-parse main)"; work
+  ( cd "$T/w" && bash scripts/ci-pin-images.sh --guilhem-only "$C2" "$F2" >"$T/out" 2>&1 ) && bad "--guilhem-only passed with a broken tickPoller key ($expr)" || { grep -q 'stale base check: tickPoller.imageTag is missing\|stale base' "$T/out" && [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "a renamed/empty/non-sha tickPoller key refuses the guilhem-only pin and pushes nothing"; } || bad "broken tickPoller ($expr): $(cat "$T/out")"
+  git -C "$T/remote.git" update-ref refs/heads/main "$good"
+done
+
 # 3b) a renamed key must FAIL the step (not silently stay on an old sha), and nothing is pushed
 for spec in "deploy/charts/guilhem/values.yaml:s/^image:/imageX:/" "deploy/charts/component-agents/values.yaml:s/^image:/imageX:/" "deploy/charts/dispatcher/values.yaml:s/^agentImage:/agentImageX:/"; do
   f="${spec%%:*}"; expr="${spec#*:}"

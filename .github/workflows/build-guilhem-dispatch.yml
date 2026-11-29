@@ -11,19 +11,21 @@ name: Rebuild guilhem image (Fondament change)
 on:
   workflow_dispatch:
 
+# The job's GITHUB_TOKEN needs nothing beyond reading this repository: the pushes use MIEGJORN_CI_TOKEN.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
-# Serialized on its own: this build's content is "pinned caissa + Fondament main at START", so GitHub replacing a pending run with a newer one
-# loses nothing. cancel-in-progress stays false.
+# Serialized on its own (never shared with build.yml's group): this build's content is "pinned caissa + Fondament main at START", so GitHub
+# replacing a pending run with a newer one loses nothing. A run from another branch is skipped by the job `if` below, but it would still ENTER a
+# static group and could replace a pending main run, so anything not on main gets a group of its own. cancel-in-progress stays false.
 concurrency:
-  group: build-guilhem-dispatch
+  group: ${{ github.ref == 'refs/heads/main' && 'build-guilhem-dispatch' || format('build-guilhem-dispatch-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   rebuild-guilhem:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     # main only: a manual run from another branch must never push a pin to main
     if: github.ref == 'refs/heads/main'
     defaults:
@@ -37,19 +39,16 @@ jobs:
           ref: main
           fetch-depth: 0   # the pin step orders by ancestry and the base commit may be older than main
 
-      # The pin script is taken from main NOW and run from a copy: the build below checks out older sources, and the pin step resets the
-      # working tree to origin/main, which must not rewrite the script while bash is reading it.
-      - name: Keep main's pin script and read the base
+      # The scripts are taken from main NOW and run from copies: the build below checks out OLDER sources (which may not have them), and the
+      # pin step resets the working tree to origin/main, which must not rewrite a script while bash is reading it.
+      - name: Keep main's scripts and read the base
         id: base
         shell: bash
         run: |
           set -euo pipefail
-          cp scripts/ci-pin-images.sh "$RUNNER_TEMP/ci-pin-images.sh"
-          TAG="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: (sha-[0-9a-f]{7})( .*)?$/\1/p' deploy/charts/occitan/values.yaml | head -1)"
-          [[ "$TAG" =~ ^sha-[0-9a-f]{7}$ ]] || { echo "error: could not read the pinned caissa image tag (got '$TAG')" >&2; exit 1; }
-          BASE="$(git rev-parse --verify "${TAG#sha-}^{commit}")"
-          echo "pinned caissa image: $TAG (commit $BASE)"
-          { echo "base=${BASE}"; echo "base7=${TAG#sha-}"; } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pipeline"
+          cp scripts/ci-pin-images.sh scripts/guilhem-tag.sh scripts/guilhem-dispatch-base.sh scripts/image-tag-exists.sh "$RUNNER_TEMP/pipeline/"
+          bash "$RUNNER_TEMP/pipeline/guilhem-dispatch-base.sh" deploy/charts/occitan/values.yaml
 
       - uses: actions/checkout@v4
         with:
@@ -101,27 +100,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.MIEGJORN_CI_TOKEN }}
 
-      - name: Build the guilhem sandbox image on the deployed caissa binary
-        env:
-          BASE7: ${{ steps.base.outputs.base7 }}
-        run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament --caissa-image "ghcr.io/miegjorn/caissa:sha-${BASE7}"
-
+      # ONE derivation shared with build.yml. The base (the pinned caissa image's commit) is the caissa part of the tag.
       - name: Compute the image tag
         id: tag
         shell: bash
         env:
           BASE: ${{ steps.base.outputs.base }}
-        run: |
-          set -euo pipefail
-          FONDAMENT="$(git -C ../Fondament rev-parse HEAD)"
-          C7="${BASE:0:7}"; F7="${FONDAMENT:0:7}"
-          [[ "$C7" =~ ^[0-9a-f]{7}$ && "$F7" =~ ^[0-9a-f]{7}$ ]] || { echo "error: could not derive both commit shas (caissa='$C7' fondament='$F7')" >&2; exit 1; }
-          {
-            echo "tag=guilhem-sha-${C7}-${F7}"
-            echo "fondament=${FONDAMENT}"
-          } >> "$GITHUB_OUTPUT"
+        run: bash "$RUNNER_TEMP/pipeline/guilhem-tag.sh" "$BASE" ../Fondament
+
+      # The tag is mutable and the image is not reproducible: never overwrite an existing tag (re-running for the same base and Fondament
+      # would otherwise replace it with a different image while the pin diff is empty and nothing rolls). If it exists, go straight to the pin.
+      - name: Does the image tag already exist?
+        id: exists
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: bash "$RUNNER_TEMP/pipeline/image-tag-exists.sh" "ghcr.io/miegjorn/caissa-sandbox:${TAG}"
+
+      - name: Build the guilhem sandbox image on the deployed caissa binary
+        if: steps.exists.outputs.exists != 'true'
+        env:
+          BASE7: ${{ steps.base.outputs.base7 }}
+        run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament --caissa-image "ghcr.io/miegjorn/caissa:sha-${BASE7}"
 
       - name: Tag and push
+        if: steps.exists.outputs.exists != 'true'
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
@@ -132,4 +134,4 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.base }}
           FONDAMENT: ${{ steps.tag.outputs.fondament }}
-        run: bash "$RUNNER_TEMP/ci-pin-images.sh" --guilhem-only "$BASE" "$FONDAMENT"
+        run: bash "$RUNNER_TEMP/pipeline/ci-pin-images.sh" --guilhem-only "$BASE" "$FONDAMENT"

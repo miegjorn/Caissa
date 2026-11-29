@@ -59,7 +59,11 @@ stale_base() {
   local cur
   cur="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: sha-([0-9a-f]{7,40}).*/\1/p' deploy/charts/occitan/values.yaml | head -1)"
   [[ "$cur" == "$SHA" ]] && return 1
-  echo "error: stale base: the build used caissa sha-$SHA but the pinned caissa image is now sha-${cur:-unknown}; not pinning. Re-run the rebuild (it will use the new base)." >&2
+  if [[ -z "$cur" ]]; then
+    echo "error: stale base check: tickPoller.imageTag is missing or is not a sha-<hex> value in deploy/charts/occitan/values.yaml (renamed key?); not pinning." >&2
+  else
+    echo "error: stale base: the build used caissa sha-$SHA but the pinned caissa image is now sha-$cur; not pinning. Re-run the rebuild (it will use the new base)." >&2
+  fi
   return 0
 }
 

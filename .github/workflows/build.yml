@@ -29,6 +29,15 @@ permissions:
   contents: read
   packages: write
 
+# Runs on main are SERIALIZED at WORKFLOW level (Caissa#172): the guilhem job only starts after `build`, so a job-level group would be entered
+# in build-finish order and a late older job could replace a newer pending one (its guilhem job, which also pins the tick services, never
+# running). Here arrival order is push order, a replaced pending run is always older (its changes are in the newer commit), and a running build is
+# never cancelled. Anything not on main (pull requests, a workflow_dispatch from a branch) gets a group of its own and never delays or replaces a
+# main run. build-guilhem-dispatch.yml has its own, separate group.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'build-caissa-main' || format('build-caissa-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -107,13 +116,7 @@ jobs:
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
-    # Runs on main are SERIALIZED (Caissa#172). Anything NOT on main (pull requests, a workflow_dispatch from a feature branch) gets a group
-    # of its own, so it can never delay or replace a pending main build whose pin would then be lost. cancel-in-progress stays false.
-    # (The job only starts after `build` finishes, so arrival order here is build-finish order; with the push path that is acceptable
-    # because the pin step's Caissa ancestry guard orders pins by commit, not by arrival.)
-    concurrency:
-      group: build-guilhem-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
-      cancel-in-progress: false
+    # Serialization is at workflow level (see the top of this file); the pin step's Caissa ancestry guard still orders pins by commit.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
@@ -188,30 +191,27 @@ jobs:
           password: ${{ secrets.MIEGJORN_CI_TOKEN }}
 
       # The tag records BOTH commits: guilhem-sha-<caissa7>-<fondament7>, so a build with a newer Fondament gets a new tag and the pin changes.
-      # ONE derivation feeds both the pushed tag and the pin (the pin step takes the same full shas), and both parts are validated:
-      # an empty Fondament part would otherwise push `guilhem-sha-<c7>-` and pin a tag that was never pushed. Tested by
-      # scripts/test-build-guilhem-tag.sh, which runs this very block.
+      # ONE derivation (scripts/guilhem-tag.sh, also used by build-guilhem-dispatch.yml and tested by scripts/test-build-guilhem-tag.sh)
+      # feeds the pushed tag AND the pin, and validates both shas.
       - name: Compute the image tag
         id: tag
         shell: bash
-        run: |
-          set -euo pipefail
-          CAISSA="$(git rev-parse HEAD)"
-          FONDAMENT="$(git -C ../Fondament rev-parse HEAD)"
-          C7="${CAISSA:0:7}"; F7="${FONDAMENT:0:7}"
-          [[ "$C7" =~ ^[0-9a-f]{7}$ && "$F7" =~ ^[0-9a-f]{7}$ ]] || { echo "error: could not derive both commit shas (caissa='$C7' fondament='$F7')" >&2; exit 1; }
-          {
-            echo "tag=guilhem-sha-${C7}-${F7}"
-            echo "caissa=${CAISSA}"
-            echo "caissa7=${C7}"
-            echo "fondament=${FONDAMENT}"
-          } >> "$GITHUB_OUTPUT"
+        run: bash scripts/guilhem-tag.sh "$(git rev-parse HEAD)" ../Fondament
+
+      # The tag is mutable and the image is not reproducible (Claude Code and the SDK are installed unpinned): re-running for the same commits
+      # must NOT overwrite it with a different image while the pin diff is empty and nothing rolls. If the tag exists, skip build and push.
+      - name: Does the image tag already exist?
+        id: exists
+        if: github.event_name != 'pull_request'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: bash scripts/image-tag-exists.sh "ghcr.io/miegjorn/caissa-sandbox:${TAG}"
 
       # The caissa binary baked into the image comes from the image this run's own `build` job just pushed (sha-<7> of this commit), not from
       # whatever `:latest` is at that moment, so the sha in the guilhem tag identifies the binary inside (Caissa#172 F4). On pull requests the
       # `build` job pushes nothing, so they keep `:latest`.
       - name: Build guilhem sandbox image
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.exists.outputs.exists != 'true'
         env:
           CAISSA7: ${{ steps.tag.outputs.caissa7 }}
         run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament --caissa-image "ghcr.io/miegjorn/caissa:sha-${CAISSA7}"
@@ -221,7 +221,7 @@ jobs:
         run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament
 
       - name: Tag and push
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.exists.outputs.exists != 'true'
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
