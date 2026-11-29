@@ -100,17 +100,24 @@ if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint tes
 
 step "no secret-in-argv patterns anywhere in scripts, docs, charts or workflows (Caissa#91/#125)"
 # Scanned: every file under scripts/, docs/, deploy/, .github/ except this guard and the offline tests (which name the patterns on purpose).
-scan() { grep -rnIE -e "$1" scripts docs deploy .github 2>/dev/null | grep -vE '^(scripts/helm-check.sh|scripts/test-)' || true; }
+# docs/proposals/farga-write-token.md is allow-listed: its canary runs `curl -H Authorization` inside a pod (the token is visible only in that
+# pod's process list) and the document is under review; remove the exception when it is reworded.
+scan() { grep -rnIE -e "$1" scripts docs deploy .github 2>/dev/null | grep -vE '^(scripts/helm-check.sh|scripts/test-|docs/proposals/farga-write-token.md)' || true; }
 argv_fail=0
-for pat in '--from-literal' '--password[ =]' '--docker-password' '-hmac[ =]'; do
-  hits="$(scan "$pat" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*(#|//|-|\*)' | grep -vE 'argocd repo add --password.*here|`[^`]*(--password|--from-literal|-hmac)[^`]*`' || true)"
-  # a hit counts only if it is not inside a comment or a backticked mention; real uses on a command line are what we want to catch
-  if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: '$pat' found (puts a secret in a command line; use --from-file=<(...) or stdin)" >&2; argv_fail=1; fi
+# A hit is exempt only when it is a comment (`#`, `//`), or, in Markdown only, a list bullet (`- `, `* `), or it is a backticked mention.
+# It is NOT exempt just because the line starts with `-`: a YAML args item (`- --password=$(X)`) or an indented continuation line
+# (`  --docker-password=...`) is a real command line.
+exempt() { grep -vE '^[^:]*:[0-9]+:[[:space:]]*(#|//)' | grep -vE '^[^:]*\.md:[0-9]+:[[:space:]]*[-*][[:space:]]' | grep -vE '`[^`]*(--password|--from-literal|-hmac|xtrace|set -|--token|macopt|curl)[^`]*`' || true; }
+for pat in '--from-literal' '--password([^A-Za-z-]|$)' '--docker-password' '-hmac([ =]|$)' '-macopt[[:space:]]+(hex)?key:' '(^|[^A-Za-z-])--token([ =]|$)' \
+           'curl[^|]*[[:space:]](-u|--user)[[:space:]]' 'curl[^|]*[[:space:]](-H|--header)[[:space:]=]+["'"'"']?Authorization'; do
+  hits="$(scan "$pat" | exempt)"
+  if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: '$pat' found (puts a secret in a command line; use --from-file=<(...), stdin, or an env var)" >&2; argv_fail=1; fi
 done
-# set -x / bash -x / sh -x would echo every command (and so every argument) of a script that handles secrets
-xhits="$(grep -rnIE '(^|[;&|[:space:]])(set -[a-zA-Z]*x|(bash|sh) -[a-zA-Z]*x)' scripts deploy/charts 2>/dev/null | grep -vE '^(scripts/helm-check.sh|scripts/test-)' | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || true)"
-if [ -n "$xhits" ]; then echo "$xhits" >&2; echo "FAIL: shell tracing (set -x) in a script or chart" >&2; argv_fail=1; fi
-[ "$argv_fail" -eq 0 ] && echo "ok: no --from-literal, --password, --docker-password, -hmac KEY or shell tracing" || fail=1
+# set -x / set -o xtrace / `set -e -x` / `set -euxo pipefail` / bash -x / sh -x would echo every command (and so every argument) of a
+# script, chart or workflow `run:` step that handles secrets
+xhits="$(grep -rnIE '(^|[^A-Za-z_-])(set[[:space:]]+([^#;|&]*[[:space:]])?(-[a-zA-Z]*x[a-zA-Z]*|-o[[:space:]]+xtrace)|(bash|sh|zsh)[[:space:]]+(-[a-zA-Z]*x|-o[[:space:]]+xtrace))' scripts docs deploy .github 2>/dev/null | grep -vE '^(scripts/helm-check.sh|scripts/test-)' | exempt)"
+if [ -n "$xhits" ]; then echo "$xhits" >&2; echo "FAIL: shell tracing (set -x / xtrace) found" >&2; argv_fail=1; fi
+[ "$argv_fail" -eq 0 ] && echo "ok: no --from-literal, --password, --docker-password, -hmac/-macopt key, curl -u/-H Authorization, --token or shell tracing" || fail=1
 
 step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
 ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"

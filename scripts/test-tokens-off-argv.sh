@@ -131,13 +131,16 @@ helpers="$(sed -n '/^api() {/,/^}/p;/^register_user() {/,/^}/p' "$here/matrix-re
 if [[ -n "$helpers" ]]; then
   ( HOMESERVER="http://hs.test"; SHARED_SECRET="SHAREDSECRET0123456789"; eval "$helpers"
     PW="USERPASSWORD0123456789"; api POST /_matrix/client/v3/createRoom "BEARERTOKEN0123456789" '{"a":1}' >/dev/null
-    register_user alice "$PW" true >/dev/null )
+    register_user alice "$PW" true >/dev/null
+    register_user bob "$PW" false >/dev/null )
   for v in BEARERTOKEN0123456789 USERPASSWORD0123456789 SHAREDSECRET0123456789; do
     grep -qF "$v" "$LOG" && bad "matrix-reset helpers: $v appears in curl's command line" || true
   done
   grep -qF 'Authorization: Bearer BEARERTOKEN0123456789' "$tmp/curl.stdin" && ok "matrix-reset: the bearer token reaches curl on stdin (-K -)" || bad "matrix-reset: bearer not on stdin"
   expected="$(python3 -I -c 'import hmac,hashlib;print(hmac.new(b"SHAREDSECRET0123456789",b"abc123\x00alice\x00USERPASSWORD0123456789\x00admin",hashlib.sha1).hexdigest())')"
   grep -qF "\"mac\": \"$expected\"" "$tmp/curl.stdin" && ok "matrix-reset: the register MAC is HMAC-SHA1 over nonce NUL user NUL password NUL admin" || bad "matrix-reset: wrong register MAC"
+  expected_na="$(python3 -I -c 'import hmac,hashlib;print(hmac.new(b"SHAREDSECRET0123456789",b"abc123\x00bob\x00USERPASSWORD0123456789\x00notadmin",hashlib.sha1).hexdigest())')"
+  grep -qF "\"mac\": \"$expected_na\"" "$tmp/curl.stdin" && ok "matrix-reset: the notadmin MAC uses the literal 'notadmin'" || bad "matrix-reset: wrong notadmin MAC"
   grep -qF "$expected" "$LOG" && bad "matrix-reset: the MAC is in curl's argv" || ok "matrix-reset: no password, key or MAC in curl's command line"
 else bad "matrix-reset: helpers not found"; fi
 

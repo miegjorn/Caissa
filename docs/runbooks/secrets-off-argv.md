@@ -1,7 +1,7 @@
 # Keeping secrets out of command lines
 
 Tracking: Caissa#91, #116, #122, #125. A secret on a command line is visible in `ps` and `/proc/<pid>/cmdline`, in shell history, and
-(for `kubectl create ... --from-literal`) in API audit logs. The rule in this repo: **secrets travel on stdin, in a file
+in execve auditing (the Secret body reaches the API server either way). The rule in this repo: **secrets travel on stdin, in a file
 descriptor (`<(printf ...)`) or in the environment, never as an argument.** The scripts are bash-only because of `<(...)`.
 
 `scripts/helm-check.sh` (step "no secret-in-argv patterns") fails on `--from-literal`, `--password`, `--docker-password`, `-hmac KEY` and

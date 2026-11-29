@@ -16,7 +16,8 @@
 # Usage: bash scripts/matrix-reset.sh
 #
 # Prerequisites:
-#   - kubectl pointing to the occitan kind cluster
+#   - bash, kubectl pointing to the occitan kind cluster, curl, python3 (HMAC and JSON bodies), jq
+#   - PIERRE_LUC_PASSWORD in the environment, or you are prompted for it (the human login password of the `pierre-luc` user)
 #   - Port-forward to Synapse will be started automatically
 #   - The charradissa AS secret must already exist (it is not recreated here)
 
@@ -79,6 +80,8 @@ SHARED_SECRET=$(kubectl get secret synapse-registration-secret -n "$NS" \
 api() {
   local method="$1" path="$2" tok="${3:-}" body="${4:-}"
   local cfg
+  # The token goes into a curl config file: refuse anything that could break out of the quoted value.
+  [[ -z "$tok" || "$tok" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || { echo "error: the access token has unexpected characters" >&2; return 1; }
   cfg="$(printf 'url = "%s%s"\nrequest = "%s"\nheader = "Content-Type: application/json"\n' "$HOMESERVER" "$path" "$method"
          if [ -n "$tok" ]; then printf 'header = "Authorization: Bearer %s"\n' "$tok"; fi)"
   if [ -n "$body" ]; then printf '%s\n' "$cfg" | curl -sf -K - --data-binary @<(printf '%s' "$body")
@@ -115,16 +118,18 @@ ADMIN_TOKEN=$(register_user "occitan-admin" "$(openssl rand -hex 16)" "true")
 green "Admin user created"
 
 blue "Creating pierre-luc user..."
-PIERRE_LUC_TOKEN=$(register_user "pierre-luc" "pierre-luc-password" "false")
+if [ -z "${PIERRE_LUC_PASSWORD:-}" ]; then read -rsp "Password for the pierre-luc user: " PIERRE_LUC_PASSWORD; echo; fi
+[ -n "$PIERRE_LUC_PASSWORD" ] || { echo "error: a password for pierre-luc is required" >&2; exit 1; }
+PIERRE_LUC_TOKEN=$(register_user "pierre-luc" "$PIERRE_LUC_PASSWORD" "false")
+unset PIERRE_LUC_PASSWORD
 green "pierre-luc user created"
 
 blue "Creating claude-session user..."
 CLAUDE_SESSION_TOKEN=$(register_user "claude-session" "$(openssl rand -hex 16)" "false")
 green "claude-session user created (save token for ~/.claude/secrets/occitan-matrix-claude-session.env)"
-# The token file must not be world-readable: remove any old (possibly 0644) file, create it 0600.
-rm -f /tmp/claude-session-token.env
-( umask 077; echo "  MATRIX_ACCESS_TOKEN=${CLAUDE_SESSION_TOKEN}" > /tmp/claude-session-token.env )
-chmod 600 /tmp/claude-session-token.env
+# The token file is created by mktemp (unpredictable name, mode 0600, never a pre-existing or attacker-planted path).
+TOKEN_FILE="$(umask 077; mktemp "${TMPDIR:-/tmp}/claude-session-token.XXXXXX")"
+printf '  MATRIX_ACCESS_TOKEN=%s\n' "${CLAUDE_SESSION_TOKEN}" > "$TOKEN_FILE"
 echo "  MATRIX_USER_ID=@claude-session:${SERVER_NAME}"
 
 # ─── Step 4: Create rooms ─────────────────────────────────────────────────────
@@ -263,5 +268,5 @@ echo "  - caissa:      $ROOM_CAISSA"
 echo "  - charradissa: $ROOM_CHARRADISSA"
 echo "  - nervi:       $ROOM_NERVI"
 echo ""
-echo "Claude-session token saved to /tmp/claude-session-token.env"
+echo "Claude-session token saved to ${TOKEN_FILE} (mode 0600)"
 echo "Update ~/.claude/secrets/occitan-matrix-claude-session.env with that token."

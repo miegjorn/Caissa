@@ -118,12 +118,13 @@ argocd repo add git@github.com:miegjorn/Caissa.git \
 **Via HTTPS token:**
 ```bash
 # `argocd repo add --password` would put the token in the command line; register the repo declaratively instead (bash):
-read -rs GITHUB_TOKEN
+read -rsp "GitHub token: " GITHUB_TOKEN; echo
 kubectl create secret generic repo-caissa -n argocd \
   --from-file=type=<(printf 'git') --from-file=url=<(printf 'https://github.com/miegjorn/Caissa.git') \
   --from-file=username=<(printf 'bedardpl') --from-file=password=<(printf '%s' "$GITHUB_TOKEN") \
-  --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
-kubectl label secret repo-caissa -n argocd argocd.argoproj.io/secret-type=repository --overwrite
+  --dry-run=client -o yaml \
+  | kubectl label --local -f - argocd.argoproj.io/secret-type=repository -o yaml \
+  | kubectl apply --server-side --force-conflicts -f -     # label and apply in one step: no window with an unlabelled Secret
 unset GITHUB_TOKEN
 ```
 
@@ -331,7 +332,8 @@ Create an ArgoCD CI token for pipeline-triggered syncs:
 ```bash
 # bash only. The token goes to kubectl as a file descriptor (no world-readable /tmp file, nothing in a command line);
 # (`pipefail` makes an argocd failure fail the Secret instead of creating an empty one; check `kubectl get secret argocd-ci-token -n argo -o jsonpath='{.data.token}'` is non-empty.)
-# `tr -d '\n'` keeps it newline-free, which the pipeline's `--auth-token "$(ARGOCD_TOKEN)"` needs.
+# `tr -d '\n'` keeps it newline-free: the pipeline passes it to the argocd CLI as the env var ARGOCD_AUTH_TOKEN (not `--auth-token`,
+# which would put it in the container's command line).
 kubectl create secret generic argocd-ci-token \
   --from-file=token=<(set -o pipefail; argocd account generate-token --account admin | tr -d '\n') \
   -n argo
@@ -521,7 +523,7 @@ Verify:
 
 ```bash
 GP=$(kubectl get pod -n agents -l app=guilhem -o name | head -1)
-kubectl exec -n agents "$GP" -c guilhem -- sh -lc '. /creds/tokens.env; curl -s -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/installation/repositories | python3 -c "import sys,json;print(json.load(sys.stdin)[\"total_count\"])"'
+kubectl exec -n agents "$GP" -c guilhem -- sh -lc '. /creds/tokens.env; printf "header = \"Authorization: token %s\"\n" "$GITHUB_TOKEN" | curl -s -K - -H "Accept: application/vnd.github+json" https://api.github.com/installation/repositories | python3 -c "import sys,json;print(json.load(sys.stdin)[\"total_count\"])"'
 # → 9 (one per installed repo)
 kubectl exec -n agents "$GP" -c guilhem -- sh -lc '. /creds/tokens.env; glab api user | python3 -c "import sys,json;print(json.load(sys.stdin)[\"username\"])"'
 ```
