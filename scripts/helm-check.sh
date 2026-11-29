@@ -211,9 +211,11 @@ for ref in "ghcr.io/miegjorn/caissa" "ghcr.io/miegjorn/caissa:main"; do
 done
 # a renamed or removed key must break the pin script loudly, and the check must be per block (removing fargaWriteToken.imageTag must NOT
 # be satisfied by tickPoller.imageTag being pinned)
-for mut in "caissaImage:caissaImageX:deploy/charts/guilhem/values.yaml:s/^caissaImage:/caissaImageX:/" \
-           "fargaWriteToken:imageTag:deploy/charts/occitan/values.yaml:/^fargaWriteToken:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
-           "dispatcher:tag:deploy/charts/dispatcher/values.yaml:s/^  tag:/  tagX:/"; do
+for mut in "caissaImage:x:deploy/charts/guilhem/values.yaml:s/^caissaImage:/caissaImageX:/" \
+           "tickPoller.imageTag:x:deploy/charts/occitan/values.yaml:/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
+           "fargaWriteToken.imageTag:x:deploy/charts/occitan/values.yaml:/^fargaWriteToken:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
+           "matrixBootstrap.image:x:deploy/charts/occitan/values.yaml:/^matrixBootstrap:/,/^[a-zA-Z]/ s/^  image: ghcr.io/  imageX: ghcr.io/" \
+           "dispatcher.tag:x:deploy/charts/dispatcher/values.yaml:s/^  tag:/  tagX:/"; do
   IFS=: read -r _n _k file expr <<<"$mut"
   rm -rf "$pt/bad"; mkdir -p "$pt/bad"; cp -r deploy "$pt/bad/"
   sed -E "$expr" "$pt/bad/$file" > "$pt/bad/x" && cat "$pt/bad/x" > "$pt/bad/$file"
@@ -221,6 +223,20 @@ for mut in "caissaImage:caissaImageX:deploy/charts/guilhem/values.yaml:s/^caissa
 done
 rm -rf "$pt"
 [ "$pin_fail" -eq 0 ] || fail=1
+
+step "element.homeserverBaseUrl: defaults to synapse.publicBaseurl, override changes only Element's base_url (Caissa#139)"
+el_fail=0
+bu() { grep -m1 '"base_url"' | sed -E 's/.*"base_url": *"([^"]*)".*/\1/'; }
+d="$(helm template ci deploy/charts/occitan | bu)"
+[ "$d" = "http://occitane.guilhem:8008" ] && echo "ok: default base_url is synapse.publicBaseurl ($d)" || { echo "FAIL: default element base_url is '$d'" >&2; el_fail=1; }
+o="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | bu)"
+[ "$o" = "http://localhost:8008" ] && echo "ok: element.homeserverBaseUrl overrides base_url" || { echo "FAIL: override base_url is '$o'" >&2; el_fail=1; }
+s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | grep -c 'public_baseurl: "http://occitane.guilhem:8008"\|public_baseurl: http://occitane.guilhem:8008')"
+[ "$s2" -ge 1 ] && echo "ok: Synapse's public_baseurl is untouched by the override" || { echo "FAIL: Synapse public_baseurl changed or not found" >&2; el_fail=1; }
+[ "$el_fail" -eq 0 ] || fail=1
+
+step "ci-pin-images.sh: retry redoes all edits, an older build cannot overwrite a newer pin (local bare repo, offline)"
+if ! scripts/test-ci-pin-images.sh; then echo "FAIL: ci-pin-images test" >&2; fail=1; fi
 
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
