@@ -14,10 +14,10 @@
 # - Test hook: PIN_REMOTE (default origin) and PIN_BRANCH (default main) let a test point it at a local bare repository.
 set -euo pipefail
 FULL="${1:?usage: ci-pin-images.sh <full-caissa-sha> [<fondament-sha>]}"
-FOND="${2:-}"
-if [[ -n "$FOND" ]]; then
-  [[ "$FOND" =~ ^[0-9a-f]{7,40}$ ]] || { echo "error: '$FOND' is not a (short or full) commit sha" >&2; exit 1; }
-  FOND="$(printf '%s' "$FOND" | cut -c1-7)"
+FOND=""
+if [[ $# -ge 2 ]]; then   # an EMPTY second argument is an error, never "no Fondament sha" (it would pin a tag that was never pushed)
+  [[ "$2" =~ ^[0-9a-f]{7,40}$ ]] || { echo "error: '$2' is not a (short or full) commit sha" >&2; exit 1; }
+  FOND="$(printf '%s' "$2" | cut -c1-7)"
 fi
 [[ "$FULL" =~ ^[0-9a-f]{40}$ ]] || { echo "error: '$FULL' is not a full commit sha" >&2; exit 1; }
 SHA="$(printf '%s' "$FULL" | cut -c1-7)"

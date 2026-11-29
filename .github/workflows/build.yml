@@ -2,15 +2,12 @@ name: Build & push
 
 on:
   workflow_dispatch:
-  # Fondament sends this when its definitions change (Caissa#172). Caissa builds the guilhem image from the MAINS of all the repos it
-  # checks out, so a dispatch rebuilds and re-pins it with the new Fondament. (repository_dispatch always runs on the default branch.)
-  repository_dispatch:
-    types: [fondament-updated]
   push:
     branches: [main]
     paths:
       - 'src/**'
       - 'caissa-cli/**'
+      - 'caissa-core/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'Dockerfile'
@@ -21,6 +18,7 @@ on:
     paths:
       - 'src/**'
       - 'caissa-cli/**'
+      - 'caissa-core/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'Dockerfile'
@@ -109,12 +107,12 @@ jobs:
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
-    # Builds are SERIALIZED for main/dispatch events (Caissa#172): a build's content is "the mains of all five repos when it starts", not
-    # the event that queued it, so GitHub replacing a PENDING job with the newest arrival loses nothing (the newest build still includes
-    # every merged change). Without this, two overlapping builds that share one Caissa sha could pin in the wrong order. Pull requests
-    # get a group of their own (the run id), so they never delay or replace a main build. cancel-in-progress stays false.
+    # Runs on main are SERIALIZED (Caissa#172). Anything NOT on main (pull requests, a workflow_dispatch from a feature branch) gets a group
+    # of its own, so it can never delay or replace a pending main build whose pin would then be lost. cancel-in-progress stays false.
+    # (The job only starts after `build` finishes, so arrival order here is build-finish order; with the push path that is acceptable
+    # because the pin step's Caissa ancestry guard orders pins by commit, not by arrival.)
     concurrency:
-      group: build-guilhem-${{ github.event_name == 'pull_request' && github.run_id || 'main' }}
+      group: build-guilhem-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
       cancel-in-progress: false
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -192,17 +190,24 @@ jobs:
       - name: Build guilhem sandbox image
         run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament
 
-      # The tag records BOTH commits: guilhem-sha-<caissa7>-<fondament7>. A Fondament-only change (a dispatch with the same Caissa commit)
-      # then gets a new tag, so the pin changes and Guilhem rolls. Caissa's sha is the checkout's HEAD (for a dispatch that is main's HEAD
-      # when the build started), Fondament's is the HEAD of the Fondament checkout this image was built from.
+      # The tag records BOTH commits: guilhem-sha-<caissa7>-<fondament7>, so a build with a newer Fondament gets a new tag and the pin changes.
+      # ONE derivation feeds both the pushed tag and the pin (the pin step takes the same full shas), and both parts are validated:
+      # an empty Fondament part would otherwise push `guilhem-sha-<c7>-` and pin a tag that was never pushed. Tested by
+      # scripts/test-build-guilhem-tag.sh, which runs this very block.
       - name: Compute the image tag
         id: tag
+        shell: bash
         run: |
-          C7=$(git rev-parse HEAD | head -c7)
-          F7=$(git -C ../Fondament rev-parse HEAD | head -c7)
-          echo "tag=guilhem-sha-${C7}-${F7}" >> "$GITHUB_OUTPUT"
-          echo "caissa=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "fondament=$(git -C ../Fondament rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          CAISSA="$(git rev-parse HEAD)"
+          FONDAMENT="$(git -C ../Fondament rev-parse HEAD)"
+          C7="${CAISSA:0:7}"; F7="${FONDAMENT:0:7}"
+          [[ "$C7" =~ ^[0-9a-f]{7}$ && "$F7" =~ ^[0-9a-f]{7}$ ]] || { echo "error: could not derive both commit shas (caissa='$C7' fondament='$F7')" >&2; exit 1; }
+          {
+            echo "tag=guilhem-sha-${C7}-${F7}"
+            echo "caissa=${CAISSA}"
+            echo "fondament=${FONDAMENT}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Tag and push
         if: github.event_name != 'pull_request'
