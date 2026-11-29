@@ -98,17 +98,29 @@ if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"
 step "OpenBao entrypoint behaviour (fake bao, offline): key on stdin, failed unseal fails the container (Caissa#91)"
 if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint test" >&2; fail=1; fi
 
-step "no --from-literal in scripts or install docs (a literal puts the value in kubectl's command line; Caissa#91)"
-hits="$(grep -rnE --include='*.sh' --include='*.md' -e '--from-literal' scripts docs/install.md | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh' || true)"
-if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
+step "no secret-in-argv patterns anywhere in scripts, docs, charts or workflows (Caissa#91/#125)"
+# Scanned: every file under scripts/, docs/, deploy/, .github/ except this guard and the offline tests (which name the patterns on purpose).
+scan() { grep -rnIE -e "$1" scripts docs deploy .github 2>/dev/null | grep -vE '^(scripts/helm-check.sh|scripts/test-)' || true; }
+argv_fail=0
+for pat in '--from-literal' '--password[ =]' '--docker-password' '-hmac[ =]'; do
+  hits="$(scan "$pat" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*(#|//|-|\*)' | grep -vE 'argocd repo add --password.*here|`[^`]*(--password|--from-literal|-hmac)[^`]*`' || true)"
+  # a hit counts only if it is not inside a comment or a backticked mention; real uses on a command line are what we want to catch
+  if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: '$pat' found (puts a secret in a command line; use --from-file=<(...) or stdin)" >&2; argv_fail=1; fi
+done
+# set -x / bash -x / sh -x would echo every command (and so every argument) of a script that handles secrets
+xhits="$(grep -rnIE '(^|[;&|[:space:]])(set -[a-zA-Z]*x|(bash|sh) -[a-zA-Z]*x)' scripts deploy/charts 2>/dev/null | grep -vE '^(scripts/helm-check.sh|scripts/test-)' | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || true)"
+if [ -n "$xhits" ]; then echo "$xhits" >&2; echo "FAIL: shell tracing (set -x) in a script or chart" >&2; argv_fail=1; fi
+[ "$argv_fail" -eq 0 ] && echo "ok: no --from-literal, --password, --docker-password, -hmac KEY or shell tracing" || fail=1
 
 step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
 ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"
 if [ -z "$ep" ]; then echo "FAIL: could not extract the OpenBao entrypoint from the render" >&2; fail=1
 else
   # Comment lines are ignored. Any `operator unseal` invocation, or a sys/unseal write that is not fed by key=-, is a leak.
-  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#')"
-  if printf '%s\n' "$code" | grep -qE 'operator[[:space:]]+unseal'; then echo "FAIL: entrypoint uses 'bao operator unseal' (key in argv)" >&2; fail=1; fi
+  # Backslash-newline continuations are joined first, so `bao operator \<newline> unseal KEY` cannot hide on a second line.
+  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#' | sed -e ':a' -e '/\\$/N; s/\\\n[[:space:]]*/ /; ta')"
+  # any `operator ... unseal` (flags or `--` in between included), and any `unseal` subcommand not via sys/unseal key=-
+  if printf '%s\n' "$code" | grep -qE 'operator[^;|&]*unseal'; then echo "FAIL: entrypoint uses 'bao operator ... unseal' (key in argv)" >&2; fail=1; fi
   if printf '%s\n' "$code" | grep -E 'sys/unseal' | grep -vqE 'key=-'; then echo "FAIL: entrypoint writes sys/unseal without key=- (key in argv)" >&2; fail=1; fi
   if ! printf '%s\n' "$code" | grep -qE 'sys/unseal key=-'; then echo "FAIL: entrypoint no longer unseals via 'sys/unseal key=-'" >&2; fail=1; fi
   # Whatever follows `bao write sys/unseal` (minus the `< "$UNSEAL_FILE"` redirect) must not expand a variable or substitution.

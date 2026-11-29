@@ -117,8 +117,14 @@ argocd repo add git@github.com:miegjorn/Caissa.git \
 
 **Via HTTPS token:**
 ```bash
-argocd repo add https://github.com/miegjorn/Caissa.git \
-  --username bedardpl --password <github-token>
+# `argocd repo add --password` would put the token in the command line; register the repo declaratively instead (bash):
+read -rs GITHUB_TOKEN
+kubectl create secret generic repo-caissa -n argocd \
+  --from-file=type=<(printf 'git') --from-file=url=<(printf 'https://github.com/miegjorn/Caissa.git') \
+  --from-file=username=<(printf 'bedardpl') --from-file=password=<(printf '%s' "$GITHUB_TOKEN") \
+  --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
+kubectl label secret repo-caissa -n argocd argocd.argoproj.io/secret-type=repository --overwrite
+unset GITHUB_TOKEN
 ```
 
 > SSH is strongly preferred for a private repo. With an HTTPS URL and no valid
