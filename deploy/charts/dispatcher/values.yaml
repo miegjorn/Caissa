@@ -1,12 +1,12 @@
 image:
   repository: ghcr.io/miegjorn/caissa
-  tag: sha-943f276
+  tag: sha-3ceed1b
   # Empty = derive from the tag: IfNotPresent for a `sha-*` tag (immutable in practice, set by CI, Caissa#121), Always otherwise.
   pullPolicy: ""
 
 port: 9090
 
-agentImage: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-a7cef5b
+agentImage: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-3ceed1b
 agentsNamespace: agents
 
 # Secret (key `token`) holding the OpenBao token that dispatched agent Jobs' `fetch-tokens` initContainer uses.
