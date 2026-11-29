@@ -99,7 +99,8 @@ step "OpenBao entrypoint behaviour (fake bao, offline): key on stdin, failed uns
 if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint test" >&2; fail=1; fi
 
 step "no --from-literal in scripts or install docs (a literal puts the value in kubectl's command line; Caissa#91)"
-if grep -rnE -- '--from-literal' scripts docs/install.md --include='*.sh' --include='*.md' | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh'; then echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
+hits="$(grep -rnE --include='*.sh' --include='*.md' -e '--from-literal' scripts docs/install.md | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh' || true)"
+if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
 
 step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
 ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"

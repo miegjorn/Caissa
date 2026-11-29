@@ -317,9 +317,10 @@ Create an ArgoCD CI token for pipeline-triggered syncs:
 
 ```bash
 # bash only. The token goes to kubectl as a file descriptor (no world-readable /tmp file, nothing in a command line);
+# (`pipefail` makes an argocd failure fail the Secret instead of creating an empty one; check `kubectl get secret argocd-ci-token -n argo -o jsonpath='{.data.token}'` is non-empty.)
 # `tr -d '\n'` keeps it newline-free, which the pipeline's `--auth-token "$(ARGOCD_TOKEN)"` needs.
 kubectl create secret generic argocd-ci-token \
-  --from-file=token=<(argocd account generate-token --account admin | tr -d '\n') \
+  --from-file=token=<(set -o pipefail; argocd account generate-token --account admin | tr -d '\n') \
   -n argo
 ```
 
