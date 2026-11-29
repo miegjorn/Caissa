@@ -418,6 +418,21 @@ st_set="$(helm template ci deploy/charts/occitan --set synapse.service.type=Clus
 helm template ci deploy/charts/occitan --set synapse.service.type=Bogus >/dev/null 2>&1 && { echo "FAIL: an invalid Service type rendered" >&2; st_fail=1; } || echo "ok: an invalid Service type fails the render"
 [ "$st_fail" -eq 0 ] || fail=1
 
+step "Synapse's generate-registration image has its own pin, decoupled from charradissa.imageTag (Caissa#160)"
+rg_fail=0
+syn() { awk 'BEGIN{RS="\n---\n"} /kind: Deployment/ && /\n  name: synapse\n/ {print}'; }
+base_syn="$(helm template ci deploy/charts/occitan | syn)"
+init_img="$(grep -A2 'name: generate-registration' <<<"$base_syn" | sed -nE 's/^ *image: *//p' | head -1)"
+reg_tag="$(sed -nE '/^synapse:/,/^[a-zA-Z]/ s/^  registrationImageTag: (sha-[0-9a-f]+).*/\1/p' deploy/charts/occitan/values.yaml | head -1)"
+[ -n "$reg_tag" ] && [ "$init_img" = "ghcr.io/miegjorn/charradissa:$reg_tag" ] && echo "ok: the init container runs charradissa:synapse.registrationImageTag ($reg_tag), a sha- tag" || { echo "FAIL: generate-registration image is '$init_img', registrationImageTag '$reg_tag'" >&2; rg_fail=1; }
+moved="$(helm template ci deploy/charts/occitan --set charradissa.imageTag=sha-deadbee | syn)"
+[ "$moved" = "$base_syn" ] && echo "ok: changing charradissa.imageTag does not change the Synapse Deployment (no Synapse roll)" || { echo "FAIL: a Charradissa image pin changes the Synapse Deployment" >&2; rg_fail=1; }
+bumped="$(helm template ci deploy/charts/occitan --set synapse.registrationImageTag=sha-1234567 | syn | grep -A2 'name: generate-registration' | sed -nE 's/^ *image: *//p' | head -1)"
+[ "$bumped" = "ghcr.io/miegjorn/charradissa:sha-1234567" ] && echo "ok: bumping synapse.registrationImageTag changes the init image" || { echo "FAIL: bumped init image is '$bumped'" >&2; rg_fail=1; }
+helm template ci deploy/charts/occitan --set synapse.registrationImageTag= >/dev/null 2>&1 && { echo "FAIL: an empty registrationImageTag rendered (no required-guard)" >&2; rg_fail=1; } || echo "ok: an empty registrationImageTag fails the render (no silent fallback to charradissa.imageTag)"
+helm template ci deploy/charts/occitan --set charradissa.appservice.enabled=false --set synapse.registrationImageTag= >/dev/null 2>&1 && echo "ok: the value is not required when the Charradissa appservice is off" || { echo "FAIL: registrationImageTag required although charradissa.appservice is off" >&2; rg_fail=1; }
+[ "$rg_fail" -eq 0 ] || fail=1
+
 step "Charradissa default agent route is blank (Caissa#157)"
 cd_cm="$(helm template ci deploy/charts/occitan | awk 'BEGIN{RS="\n---\n"} /kind: ConfigMap/ && /name: charradissa-config/ {print}')"
 grep -qE '^    \[agents\]$' <<<"$cd_cm" && [ "$(awk '/^    \[agents\]$/{f=1;next} f&&/^    default = /{print;exit}' <<<"$cd_cm")" = '    default = ""' ] \

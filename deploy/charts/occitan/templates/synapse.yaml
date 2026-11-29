@@ -164,7 +164,9 @@ spec:
       initContainers:
         {{- if .Values.charradissa.appservice.enabled }}
         - name: generate-registration
-          image: {{ .Values.charradissa.image }}:{{ .Values.charradissa.imageTag }}
+          {{- /* Its own pin, NOT charradissa.imageTag: a Charradissa image pin must not change Synapse's pod template (that rolls Synapse and
+                   drops Element sessions). Bump synapse.registrationImageTag on purpose, in the PR that changes the registration output (Caissa#160). */}}
+          image: {{ .Values.charradissa.image }}:{{ required "synapse.registrationImageTag is required when charradissa.appservice.enabled (the image that runs charradissa-daemon --generate-registration; deliberately not charradissa.imageTag, see Caissa#160)" .Values.synapse.registrationImageTag }}
           imagePullPolicy: Always
           command:
             - sh
