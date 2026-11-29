@@ -7,21 +7,33 @@
 # Usage:
 #   scripts/init-openbao.sh
 #   scripts/init-openbao.sh --namespace occitan-system --namespace agents
+#   scripts/init-openbao.sh --no-agents      # do NOT copy the root token and unseal key into the agents namespace
+#
+# --no-agents is the target state once the fetch-tokens consumers use their scoped tokens
+# (scripts/setup-openbao-consumer-tokens.sh, Caissa#86): the agent pods then never need, and must not hold, the root
+# token. Do not use it before that migration, or Guilhem/agent init containers lose their OpenBao token.
 set -euo pipefail
 
 NAMESPACES=(occitan-system agents)
 OB_NS=occitan-system
+NO_AGENTS=0
 
-usage() { sed -n '2,8p' "$0"; }
+usage() { sed -n '2,14p' "$0"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --namespace|-n) NAMESPACES+=("$2"); shift 2 ;;
     --ob-ns)        OB_NS="$2"; shift 2 ;;
+    --no-agents)    NO_AGENTS=1; shift ;;
     -h|--help)      usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage; exit 1 ;;
   esac
 done
+
+if [[ "$NO_AGENTS" -eq 1 ]]; then
+  kept=(); for ns in "${NAMESPACES[@]}"; do [[ "$ns" == agents ]] || kept+=("$ns"); done; NAMESPACES=("${kept[@]}")
+  echo "(--no-agents: the root token and unseal key will NOT be copied into the agents namespace)"
+fi
 
 OBPOD=$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)
 [[ -n "$OBPOD" ]] || { echo "error: no openbao pod found in $OB_NS" >&2; exit 1; }
@@ -37,8 +49,9 @@ echo "  unseal-key: read (len=${#UNSEAL})"
 echo "  root-token: read (len=${#TOKEN})"
 
 echo "=== patching openbao k8s Secret in namespaces: ${NAMESPACES[*]} ==="
-# --server-side: a client-side apply would copy the root token and unseal key into the last-applied-configuration
-# annotation, which `kubectl describe secret` prints.
+# --server-side: a client-side apply would store the root token and unseal key in the last-applied-configuration annotation
+# (`kubectl get secret -o yaml` shows it). Secrets applied client-side before this change keep the OLD annotation: drop it once with
+#   kubectl annotate secret openbao -n <ns> kubectl.kubernetes.io/last-applied-configuration-
 for ns in "${NAMESPACES[@]}"; do
   kubectl create secret generic openbao -n "$ns" \
     --from-file=token=<(printf '%s' "$TOKEN") \

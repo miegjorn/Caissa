@@ -316,9 +316,10 @@ kubectl create secret generic registry-creds \
 Create an ArgoCD CI token for pipeline-triggered syncs:
 
 ```bash
-argocd account generate-token --account admin > /tmp/argocd-token
+# bash only. The token goes to kubectl as a file descriptor (no world-readable /tmp file, nothing in a command line);
+# `tr -d '\n'` keeps it newline-free, which the pipeline's `--auth-token "$(ARGOCD_TOKEN)"` needs.
 kubectl create secret generic argocd-ci-token \
-  --from-file=token=/tmp/argocd-token \
+  --from-file=token=<(argocd account generate-token --account admin | tr -d '\n') \
   -n argo
 ```
 
@@ -570,7 +571,12 @@ namespaces:
 The `as_token` value must match the `charradissa` k8s secret (`as-token` key) in
 `occitan-system`. To rotate it:
 
-1. Update the k8s secret: `kubectl create secret generic charradissa -n occitan-system --from-file=as-token=<(printf '%s' "$NEW_AS_TOKEN") --dry-run=client -o yaml | kubectl apply -f -`
+1. Update the k8s secret (bash; read the new token without echoing it or putting it in a command line):
+   `read -rs NEW_AS_TOKEN; kubectl create secret generic charradissa -n occitan-system --from-file=as-token=<(printf '%s' "$NEW_AS_TOKEN") --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -; unset NEW_AS_TOKEN`
+   (Secrets created before this change keep the OLD value in their `kubectl.kubernetes.io/last-applied-configuration` annotation, which
+   `kubectl get secret -o yaml` shows and server-side apply does not remove. One time per Secret, drop it:
+   `kubectl annotate secret <name> -n <ns> kubectl.kubernetes.io/last-applied-configuration-`; for `openbao` in `occitan-system` and `agents`,
+   `ghcr-creds`, `charradissa`, `anthropic`, `xai`, `argocd-ci-token`.)
 2. Update the registration file in Synapse's `/data` and restart Synapse.
 3. Restart charradissa: `kubectl rollout restart deploy/charradissa -n occitan-system`
 

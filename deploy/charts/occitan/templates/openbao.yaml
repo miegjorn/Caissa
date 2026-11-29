@@ -91,8 +91,9 @@ data:
         # The key is sent on stdin (`key=-`), never as an argument: `bao operator unseal <key>` would put it in the
         # process command line (readable via /proc by anything in the container). `operator unseal` cannot read
         # a non-terminal stdin, so use the equivalent write to sys/unseal.
-        bao write sys/unseal key=- < "$UNSEAL_FILE" >/dev/null
-        echo "[openbao] unsealed"
+        # The exit status is checked: a wrong or empty key must not print "unsealed" and leave the pod sealed and never Ready.
+        if bao write sys/unseal key=- < "$UNSEAL_FILE" >/dev/null; then echo "[openbao] unsealed"
+        else echo "[openbao] ERROR: unseal failed (wrong or empty key?)" >&2; kill $BAO_PID; exit 1; fi
       else
         # First run: initialise, save keys to PVC, unseal.
         echo "[openbao] first run — initialising..."
@@ -113,11 +114,13 @@ data:
           echo "[openbao] ERROR: could not parse init output (withheld: it contains the unseal key and root token)" >&2
           kill $BAO_PID; exit 1
         fi
+        umask 077   # the key files are never world-readable, not even for the instant before chmod
         printf '%s' "$UNSEAL" > "$UNSEAL_FILE"
         printf '%s' "$ROOT"   > "$TOKEN_FILE"
         chmod 600 "$UNSEAL_FILE" "$TOKEN_FILE"
         echo "[openbao] keys written to PVC — run scripts/init-openbao.sh to sync k8s secret"
-        printf '%s' "$UNSEAL" | bao write sys/unseal key=- >/dev/null
+        if printf '%s' "$UNSEAL" | bao write sys/unseal key=- >/dev/null; then :
+        else echo "[openbao] ERROR: unseal failed after init" >&2; kill $BAO_PID; exit 1; fi
         # Do not print the root token: it is on the PVC ($TOKEN_FILE) and is synced by scripts/init-openbao.sh.
         echo "[openbao] init + unseal complete"
       fi

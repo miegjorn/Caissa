@@ -79,7 +79,7 @@ reset
 no_secret_in_argv refresh-ghcr-creds "$FAKE_TOKEN" "$FAKE_PAT"
 grep -q -- '--docker-password' "$LOG" && bad "refresh-ghcr-creds: still uses --docker-password" || ok "refresh-ghcr-creds: no --docker-password"
 grep -q -- '--type=kubernetes.io/dockerconfigjson' "$LOG" && ok "refresh-ghcr-creds: the Secret type is kubernetes.io/dockerconfigjson" || bad "refresh-ghcr-creds: wrong or missing --type"
-grep -qE '^apply (-f - )?--server-side|^apply --server-side' "$LOG" && ok "refresh-ghcr-creds: applied server-side" || bad "refresh-ghcr-creds: not applied server-side"
+grep -qE '^apply --server-side --force-conflicts' "$LOG" && ok "refresh-ghcr-creds: applied server-side with --force-conflicts" || bad "refresh-ghcr-creds: not applied server-side"
 grep -q '^create secret generic ghcr-creds ' "$LOG" && ok "refresh-ghcr-creds: created secret ghcr-creds" || bad "refresh-ghcr-creds: no create secret generic ghcr-creds (script died early?)"
 grep -qF "bao kv get -field=value secret/occitan/ghcr | BAO_TOKEN=$FAKE_TOKEN" "$BAO_LOG" && ok "refresh-ghcr-creds: the OpenBao token reached bao via stdin" || bad "refresh-ghcr-creds: token not delivered"
 cfg="$tmp/files/ghcr-creds..dockerconfigjson"
@@ -106,7 +106,9 @@ grep -qF -- "$WEIRD_PAT" "$LOG" && bad "refresh-ghcr-creds --from-env: PAT in ar
 reset
 GHCR_PAT="$FAKE_PAT" "$here/refresh-ghcr-creds.sh" --from-env --username "" >/dev/null 2>"$tmp/err" && bad "an empty username was accepted" || { grep -q 'user .* is empty' "$tmp/err" && ok "refresh-ghcr-creds: an empty username is refused with a clear error"; } || bad "empty username error message"
 reset
-GHCR_PAT=$'bad\xff\xfebytes' "$here/refresh-ghcr-creds.sh" --from-env >/dev/null 2>"$tmp/err" && bad "invalid UTF-8 was accepted" || { ! command -v iconv >/dev/null 2>&1 || grep -q 'not valid UTF-8' "$tmp/err"; } && ok "refresh-ghcr-creds: invalid UTF-8 is refused with a clear error (when iconv is present)" || bad "invalid UTF-8 handling"
+if GHCR_PAT=$'bad\xff\xfebytes' "$here/refresh-ghcr-creds.sh" --from-env >/dev/null 2>"$tmp/err"; then bad "invalid UTF-8 was accepted"
+elif grep -q "not valid UTF-8" "$tmp/err"; then ok "refresh-ghcr-creds: invalid UTF-8 is refused with a clear error"
+else bad "invalid UTF-8 refused without the expected message: $(head -c 200 "$tmp/err")"; fi
 reset
 GHCR_PAT=$'bad\nnewline' "$here/refresh-ghcr-creds.sh" --from-env >/dev/null 2>&1 && bad "a control character in the PAT was accepted" || ok "refresh-ghcr-creds: a control character in the PAT is refused"
 
