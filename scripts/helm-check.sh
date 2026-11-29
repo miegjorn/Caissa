@@ -158,6 +158,24 @@ for chart in guilhem component-agents dispatcher; do
 done
 [ "$ac_fail" -eq 0 ] || fail=1
 
+step "pin-caissa-image.sh pins every use of the caissa image to sha-<short> (Caissa#121)"
+pin_fail=0
+pt="$(mktemp -d)"; cp -r deploy "$pt/"; scripts/pin-caissa-image.sh abcdef1234567 "$pt" >/dev/null
+for c in guilhem occitan; do
+  set -- ; [ "$c" = occitan ] && set -- --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true
+  if helm template ci "$pt/deploy/charts/$c" "$@" | grep -E 'ghcr.io/miegjorn/caissa(:latest)?$|ghcr.io/miegjorn/caissa:latest' | grep -q .; then echo "FAIL: $c still renders a floating caissa image after pinning" >&2; pin_fail=1
+  else echo "ok: $c renders no floating caissa image after pinning"; fi
+  helm template ci "$pt/deploy/charts/$c" "$@" | grep -q 'caissa:sha-abcdef1' && echo "ok: $c uses caissa:sha-abcdef1" || { echo "FAIL: $c does not use the pinned tag" >&2; pin_fail=1; }
+done
+helm template ci "$pt/deploy/charts/occitan" | grep -E 'caissa' | grep -E 'image:' | grep -vq 'sha-abcdef1' && { echo "FAIL: a caissa image in the occitan chart is not pinned" >&2; pin_fail=1; } || true
+pol="$(helm template ci "$pt/deploy/charts/guilhem" | awk '/caissa:sha-abcdef1/{f=1} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
+[ "$pol" = "IfNotPresent " ] && echo "ok: pinned sidecars use IfNotPresent" || { echo "FAIL: pinned sidecars pull policy is '[$pol]'" >&2; pin_fail=1; }
+# a renamed key must break the pin script loudly, not silently stop pinning
+mkdir -p "$pt/bad"; cp -r deploy "$pt/bad/"; sed -i 's/^caissaImage:/caissaImageX:/' "$pt/bad/deploy/charts/guilhem/values.yaml"
+scripts/pin-caissa-image.sh abcdef1234567 "$pt/bad" >/dev/null 2>&1 && { echo "FAIL: pin script accepted a values file without caissaImage" >&2; pin_fail=1; } || echo "ok: the pin script fails when a value cannot be found"
+rm -rf "$pt"
+[ "$pin_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)

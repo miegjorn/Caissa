@@ -408,7 +408,8 @@ spec:
         # the same github-sync secret the sidecar below already depends on.
         - name: sre-watchdog
           image: {{ .Values.caissaImage }}
-          imagePullPolicy: Always
+          {{- /* A sha-pinned tag is immutable: IfNotPresent. Only a floating :latest needs Always. */}}
+          imagePullPolicy: {{ if hasSuffix ":latest" .Values.caissaImage }}Always{{ else }}IfNotPresent{{ end }}
           command: ["caissa", "watch"]
           env:
             - name: FARGA_URL
@@ -451,7 +452,8 @@ spec:
         # Requires GITHUB_TOKEN (read:org + repo scope) to avoid the 60 req/h unauthenticated limit.
         - name: github-sync
           image: {{ .Values.caissaImage }}
-          imagePullPolicy: Always
+          {{- /* A sha-pinned tag is immutable: IfNotPresent. Only a floating :latest needs Always. */}}
+          imagePullPolicy: {{ if hasSuffix ":latest" .Values.caissaImage }}Always{{ else }}IfNotPresent{{ end }}
           command: ["caissa", "sync"]
           env:
             - name: NERVI_MCP_URL

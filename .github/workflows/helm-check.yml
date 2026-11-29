@@ -21,6 +21,7 @@ on:
       - 'scripts/init-openbao.sh'
       - 'scripts/refresh-ghcr-creds.sh'
       - 'scripts/test-tokens-off-argv.sh'
+      - 'scripts/pin-caissa-image.sh'
       - '.github/workflows/helm-check.yml'
 
 permissions:
