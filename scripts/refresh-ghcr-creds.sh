@@ -57,12 +57,17 @@ fi
 
 json_esc() { # escape \ and " ; refuse control characters (they cannot be in a registry user or PAT)
   local v="$1"
-  [[ "$v" != *[[:cntrl:]]* ]] || return 1
+  [[ "$v" != *[[:cntrl:]]* ]] || { echo "error: a control character in the registry user or token" >&2; return 1; }
+  command -v iconv >/dev/null 2>&1 || { echo "error: iconv is required to validate the registry user and token" >&2; return 1; }
+  if ! printf '%s' "$v" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+    echo "error: the registry user or token is not valid UTF-8" >&2; return 1
+  fi
   v="${v//\\/\\\\}"; v="${v//\"/\\\"}"
   printf '%s' "$v"
 }
 dockercfg_json() { # <user> <pat>
   local u p a
+  [[ -n "$1" ]] || { echo "error: the registry user (--username / GHCR_USER) is empty" >&2; return 1; }
   u="$(json_esc "$1")" && p="$(json_esc "$2")" || return 1
   a="$(printf '%s:%s' "$1" "$2" | base64 | tr -d '\n')" && [[ -n "$a" ]] || return 1
   printf '{"auths":{"ghcr.io":{"username":"%s","password":"%s","auth":"%s"}}}' "$u" "$p" "$a"
@@ -77,7 +82,7 @@ for ns in "${NAMESPACES[@]}"; do
     --namespace "$ns" \
     --type=kubernetes.io/dockerconfigjson \
     --from-file=.dockerconfigjson=<(printf '%s' "$DOCKERCFG") \
-    --dry-run=client -o yaml | kubectl apply -f -
+    --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts --field-manager=caissa-refresh-ghcr -f -   # not client-side: it would copy the PAT into last-applied-configuration
   echo "✓ ghcr-creds updated in $ns"
 done
 

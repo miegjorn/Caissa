@@ -95,6 +95,26 @@ for args in "deploy/charts/occitan" "deploy/charts/occitan --set gardian.tokenSt
 done
 if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"; else fail=1; fi
 
+step "OpenBao entrypoint behaviour (fake bao, offline): key on stdin, failed unseal fails the container (Caissa#91)"
+if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint test" >&2; fail=1; fi
+
+step "no --from-literal in scripts or install docs (a literal puts the value in kubectl's command line; Caissa#91)"
+hits="$(grep -rnE --include='*.sh' --include='*.md' -e '--from-literal' scripts docs/install.md | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh' || true)"
+if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
+
+step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
+ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"
+if [ -z "$ep" ]; then echo "FAIL: could not extract the OpenBao entrypoint from the render" >&2; fail=1
+else
+  # Comment lines are ignored. Any `operator unseal` invocation, or a sys/unseal write that is not fed by key=-, is a leak.
+  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#')"
+  if printf '%s\n' "$code" | grep -qE 'operator[[:space:]]+unseal'; then echo "FAIL: entrypoint uses 'bao operator unseal' (key in argv)" >&2; fail=1; fi
+  if printf '%s\n' "$code" | grep -E 'sys/unseal' | grep -vqE 'key=-'; then echo "FAIL: entrypoint writes sys/unseal without key=- (key in argv)" >&2; fail=1; fi
+  if ! printf '%s\n' "$code" | grep -qE 'sys/unseal key=-'; then echo "FAIL: entrypoint no longer unseals via 'sys/unseal key=-'" >&2; fail=1; fi
+  # Whatever follows `bao write sys/unseal` (minus the `< "$UNSEAL_FILE"` redirect) must not expand a variable or substitution.
+  if printf '%s\n' "$code" | grep -E 'bao write sys/unseal' | sed -E 's/< "\$UNSEAL_FILE"//; s/^.*bao write sys\/unseal//' | grep -qE '\$'; then echo "FAIL: entrypoint expands a variable on the unseal command line" >&2; fail=1; fi
+fi
+
 step "scoped OpenBao tokens for the fetch-tokens consumers (Caissa#86): no consumer may keep the root Secret once selected"
 tok_fail=0
 # every BAO_TOKEN env entry in a rendered chart, as the Secret name it reads
