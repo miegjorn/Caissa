@@ -136,6 +136,24 @@ fargaWriteToken:
     - agents
     - occitan-system
     - nervi
+# Farga optimizer identity (Caissa#151). OFF by default; the default render is unchanged.
+# A second minter CronJob refreshes Secret `farga-optimizer-token` (key `token`) with a fresh Gardian AGENT token for
+# `occitan/farga-optimizer` (tokens live 60 minutes, refreshed every 30: one missed run is absorbed, two are not; the
+# Secret's annotation occitan.miegjorn.io/refreshed-at says when). Farga mounts it as a DIRECTORY (no subPath, so the
+# kubelet updates the file in place) and re-reads FARGA_GARDIAN_TOKEN_FILE before every resolve. The minter does NOT
+# revoke its root after a successful write (that would cascade to the token it just wrote); the root expires on its TTL.
+# Requires fargaWriteToken.enabled and gardian.adminSecrets.enabled (same minter, same admin secrets).
+# BEFORE enabling: Gardian's per-address policy for occitan/farga-optimizer (Gardian#37), Gardian on a persistent token
+# store (Caissa#77), and a caissa image that has `mint-token --mode agent-token` (fargaWriteToken.imageTag).
+fargaOptimizer:
+  enabled: false
+  schedule: "*/30 * * * *"
+  address: occitan/farga-optimizer
+  secretName: farga-optimizer-token
+  # off | dry-run. Farga reads it as OPTIMIZER_PR_MODE.
+  prMode: "off"
+  repo: miegjorn/Farga
+  baseBranch: main
 # ─── Corrièr ──────────────────────────────────────────────────────────────────
 # Matrix Application Service registration -- as_token/hs_token live in the
 # 'corrier-as-tokens' k8s secret (agents namespace), read directly by the

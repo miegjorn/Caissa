@@ -91,9 +91,28 @@ spec:
                   name: farga-write-token
                   key: previous
                   optional: true
+            {{- if .Values.fargaOptimizer.enabled }}
+            # Farga optimizer (Caissa#151). The agent token is re-read from the file before every resolve.
+            - name: GARDIAN_URL
+              value: {{ .Values.fargaWriteToken.gardianUrl | quote }}
+            - name: FARGA_GARDIAN_TOKEN_FILE
+              value: /run/secrets/farga-optimizer/token
+            - name: OPTIMIZER_REPO
+              value: {{ .Values.fargaOptimizer.repo | quote }}
+            - name: OPTIMIZER_BASE_BRANCH
+              value: {{ .Values.fargaOptimizer.baseBranch | quote }}
+            - name: OPTIMIZER_PR_MODE
+              value: {{ .Values.fargaOptimizer.prMode | quote }}
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if .Values.fargaOptimizer.enabled }}
+            # A directory mount, never subPath: the kubelet only refreshes the file in place for directory mounts.
+            - name: farga-optimizer-token
+              mountPath: /run/secrets/farga-optimizer
+              readOnly: true
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /health
@@ -110,6 +129,13 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: farga-data
+        {{- if .Values.fargaOptimizer.enabled }}
+        # optional: Farga starts before the first mint has created the Secret.
+        - name: farga-optimizer-token
+          secret:
+            secretName: {{ .Values.fargaOptimizer.secretName }}
+            optional: true
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

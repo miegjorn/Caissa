@@ -287,7 +287,7 @@ if ! scripts/test-ci-pin-images.sh; then echo "FAIL: ci-pin-images test" >&2; fa
 
 step "ArgoCD sync-waves inside the occitan chart: every resource annotated, dependency order respected, no wave waits on a LoadBalancer Service (Caissa#146)"
 sw_fail=0
-for flags in "" "--set authentik.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true --set openbaoTokens.enabled=true --set gardian.networkPolicy.enabled=true --set openbaoKubernetesAuth.enabled=true"; do
+for flags in "" "--set authentik.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true --set openbaoTokens.enabled=true --set gardian.networkPolicy.enabled=true --set openbaoKubernetesAuth.enabled=true --set fargaOptimizer.enabled=true"; do
   # shellcheck disable=SC2086
   if ! helm template ci deploy/charts/occitan $flags | python3 -I -c '
 import sys, re
@@ -332,6 +332,33 @@ fp_on="$(helm template ci deploy/charts/component-agents --set fargaProject=occi
 fp_all="$(helm template ci deploy/charts/component-agents --set fargaProject=occitan | grep -c 'name: FARGA_PROJECT')"
 { [ "$fp_def" -eq 0 ] && [ "$fp_on" -eq "$fp_all" ] && [ "$fp_all" -ge 16 ]; } \
   && echo "ok: FARGA_PROJECT defaults to each agent's name and fargaProject=occitan overrides all $fp_all sites" || { echo "FAIL: fargaProject override (default occitan=$fp_def, overridden=$fp_on of $fp_all)" >&2; fail=1; }
+
+step "Farga optimizer token minter: off by default, wired correctly when on (Caissa#151)"
+fo_fail=0
+offr="$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true)"
+grep -qE 'farga-optimizer|FARGA_GARDIAN_TOKEN_FILE|OPTIMIZER_' <<<"$offr" && { echo "FAIL: optimizer resources/env render while fargaOptimizer is off" >&2; fo_fail=1; } || echo "ok: nothing optimizer-related renders when fargaOptimizer is off"
+onr="$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true --set fargaOptimizer.enabled=true)"
+farga_dep="$(awk 'BEGIN{RS="\n---\n"} /kind: Deployment/ && /\n  name: farga\n/ {print}' <<<"$onr")"
+fo_cj="$(awk 'BEGIN{RS="\n---\n"} /kind: CronJob/ && /name: farga-optimizer-token-minter/ {print}' <<<"$onr")"
+fo_role="$(awk 'BEGIN{RS="\n---\n"} /\nkind: Role\n/ && /name: farga-optimizer-token-minter/ {print}' <<<"$onr")"
+chk() { # <label> <ok-if-zero command...>
+  local label="$1"; shift
+  if "$@"; then echo "ok: $label"; else echo "FAIL: $label" >&2; fo_fail=1; fi
+}
+chk "Farga mounts the optimizer Secret as a directory with no subPath" bash -c 'grep -q "mountPath: /run/secrets/farga-optimizer" <<<"$1" && ! grep -v "^ *#" <<<"$1" | grep -q "subPath"' _ "$farga_dep"
+chk "the optimizer Secret volume is optional (Farga starts before the first mint)" bash -c 'grep -A3 "name: farga-optimizer-token$" <<<"$1" | grep -q "secretName: farga-optimizer-token" && grep -A5 "name: farga-optimizer-token$" <<<"$1" | grep -q "optional: true"' _ "$farga_dep"
+chk "FARGA_GARDIAN_TOKEN_FILE points into the mounted directory" grep -q 'value: /run/secrets/farga-optimizer/token' <<<"$farga_dep"
+chk "OPTIMIZER_PR_MODE defaults to off" bash -c 'grep -A1 "name: OPTIMIZER_PR_MODE" <<<"$1" | grep -q "value: \"off\""' _ "$farga_dep"
+chk "the minter CronJob runs every 30 minutes, concurrency Forbid, agent-token mode, one namespace" bash -c 'grep -q "schedule: \"\*/30 \* \* \* \*\"" <<<"$1" && grep -q "concurrencyPolicy: Forbid" <<<"$1" && grep -q -- "--mode=agent-token" <<<"$1" && [ "$(grep -c -- "--namespace=" <<<"$1")" = 1 ]' _ "$fo_cj"
+chk "the minter Role is pinned to the single Secret farga-optimizer-token (get/patch)" bash -c 'grep -q "resourceNames: \[\"farga-optimizer-token\"\]" <<<"$1" && ! grep -qE "list|watch|delete|\*" <<<"$1"' _ "$fo_role"
+chk "the optimizer minter has its OWN ServiceAccount (not the write-token minter's) and a bounded runtime" bash -c 'grep -q "serviceAccountName: farga-optimizer-token-minter" <<<"$1" && grep -q "activeDeadlineSeconds:" <<<"$1"' _ "$fo_cj"
+chk "the optimizer Role is bound only to the optimizer ServiceAccount" bash -c 'b="$(awk "BEGIN{RS=\"\\n---\\n\"} /kind: RoleBinding/ && /name: farga-optimizer-token-minter/ {print}" <<<"$1")"; grep -q "name: farga-optimizer-token-minter" <<<"$b" && ! grep -q "name: farga-token-minter" <<<"$b"' _ "$onr"
+chk "the optimizer Secret is not rendered by the chart (the minter owns it; ArgoCD must not self-heal it)" bash -c '! grep -qE "^kind: Secret" <<<"$(awk "BEGIN{RS=\"\\n---\\n\"} /name: farga-optimizer-token\$/ {print}" <<<"$1")"' _ "$onr"
+for bad in "--set fargaWriteToken.enabled=false --set gardian.adminSecrets.enabled=true" "--set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=false"; do
+  # shellcheck disable=SC2086
+  helm template ci deploy/charts/occitan --set fargaOptimizer.enabled=true $bad >/dev/null 2>&1 && { echo "FAIL: fargaOptimizer rendered without its prerequisites ($bad)" >&2; fo_fail=1; } || echo "ok: fargaOptimizer fails closed without its prerequisites"
+done
+[ "$fo_fail" -eq 0 ] || fail=1
 
 step "Namespaces and stateful PVCs must not be pruned or deleted with the Application (Caissa#130)"
 pp_fail=0
