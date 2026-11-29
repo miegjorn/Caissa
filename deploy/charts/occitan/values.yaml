@@ -81,6 +81,16 @@ farga:
   # Farga write authentication (Farga#19): off | enforce. Keep "off" until the minter has written
   # the farga-write-token Secret and callers send the bearer; roll back by setting it to off.
   authMode: "off"
+  # Optimizer SWEEP (Caissa#178). OFF by default; the default render is unchanged. Dry-run only: proposals stay local, nothing contacts GitHub
+  # or Gardian (OPTIMIZER_REPO, GARDIAN_URL and FARGA_GARDIAN_TOKEN_FILE are deliberately NOT set; the fargaOptimizer minter below stays off, and
+  # enabling both fails the render). prMode is `off` or `dry-run` only. dailyTokenBudget must be > 0 (0 means unlimited in Farga, so the chart
+  # refuses it). The model key is OPTIONAL from Secret `anthropic` key `farga-api-key` (a NEW key: `api-key` and `oauth-token` are untouched, and it is
+  # not mapped onto ANTHROPIC_API_KEY); Farga falls back to ANTHROPIC_API_KEY when it is absent. Enabling rolls Farga once: seed the key first.
+  sweep:
+    enabled: false
+    prMode: dry-run
+    dailyTokenBudget: 200000
+    intervalHours: 6
   env:
     FARGA_PORT: "7500"
     FARGA_DB: /data/farga.db
