@@ -18,6 +18,7 @@ on:
       - 'scripts/*openbao-kubernetes-auth.sh'
       - 'scripts/*openbao-consumer-tokens.sh'
       - 'scripts/seed-secret.sh'
+      - 'scripts/test-seed-secret.sh'
       - 'scripts/init-openbao.sh'
       - 'scripts/refresh-ghcr-creds.sh'
       - 'scripts/test-tokens-off-argv.sh'

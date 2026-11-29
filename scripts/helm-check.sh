@@ -158,6 +158,9 @@ for chart in guilhem component-agents dispatcher; do
 done
 [ "$ac_fail" -eq 0 ] || fail=1
 
+step "seed-secret.sh: --field patches one field and keeps the others; put replaces (stubbed kubectl/bao, offline)"
+if ! scripts/test-seed-secret.sh; then echo "FAIL: seed-secret test" >&2; fail=1; fi
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)

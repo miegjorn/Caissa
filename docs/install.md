@@ -242,6 +242,19 @@ echo -n "$XAI_API_KEY"        | scripts/seed-secret.sh occitan/xai
 echo -n "$GITLAB_TOKEN"       | scripts/seed-secret.sh occitan/gitlab --restart agents/guilhem
 ```
 
+**Adding a second field to a secret.** Without `--field`, `seed-secret.sh` uses `bao kv put`, which REPLACES every field of the secret.
+To add or update one field and keep the others, pass `--field` (it uses `bao kv patch`; add `--create` if the secret does not exist yet):
+
+```bash
+# the Anthropic credential has two fields: `value` (a console API key) and `oauth-token` (a `claude setup-token` token, sk-ant-oat...)
+echo -n "$ANTHROPIC_API_KEY"        | scripts/seed-secret.sh occitan/anthropic                          # field: value
+echo -n "$CLAUDE_CODE_OAUTH_TOKEN"  | scripts/seed-secret.sh occitan/anthropic --field oauth-token     # keeps `value`
+```
+
+In the cluster, the k8s Secret `anthropic` is the one pods read (key `api-key` -> `ANTHROPIC_API_KEY`, key `oauth-token` ->
+`CLAUDE_CODE_OAUTH_TOKEN`; see `anthropic.credentialType` in the charts). Nothing derives that Secret from OpenBao yet, so the
+OpenBao fields `value` and `oauth-token` correspond to the k8s keys `api-key` and `oauth-token` by hand.
+
 GitHub credentials are seeded separately — see "Guilhem's GitHub / GitLab access" below.
 `occitan/github` (a static personal access token) is retired; agent containers now
 authenticate as the `guilhem-bot` GitHub App instead.
