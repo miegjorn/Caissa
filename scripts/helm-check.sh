@@ -326,6 +326,28 @@ print("\n".join(bad)); sys.exit(1 if bad else 0)
 done
 [ "$sw_fail" -eq 0 ] || fail=1
 
+step "Namespaces and stateful PVCs must not be pruned or deleted with the Application (Caissa#130)"
+pp_fail=0
+for flags in "" "--set authentik.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true"; do
+  # shellcheck disable=SC2086
+  if ! helm template ci deploy/charts/occitan $flags | python3 -I -c '
+import sys, re
+docs = [d for d in re.split(r"(?m)^---\s*$", sys.stdin.read()) if "kind:" in d]
+need = {("Namespace", "occitan-system"), ("Namespace", "agents"), ("PersistentVolumeClaim", "openbao-data"), ("PersistentVolumeClaim", "farga-data"), ("PersistentVolumeClaim", "synapse-media")}
+seen, bad = set(), []
+for d in docs:
+    kind = re.search(r"^kind: (\S+)", d, re.M); name = re.search(r"^metadata:\n(?:  [^\n]*\n)*?  name: ([^\n#]+)", d, re.M)
+    kind = kind and kind.group(1); name = name and name.group(1).strip()
+    has = re.search(r"^    argocd\.argoproj\.io/sync-options: Prune=false,Delete=false\b", d, re.M)
+    if kind == "PersistentVolumeClaim" or (kind, name) in need:
+        seen.add((kind, name))
+        if not has: bad.append(f"{kind}/{name} lacks sync-options Prune=false,Delete=false")
+for m in sorted(need - seen): bad.append(f"expected {m[0]}/{m[1]} not rendered")
+print("\n".join(bad)); sys.exit(1 if bad else 0)
+'; then echo "FAIL: prune-protection check failed (flags: ${flags:-default})" >&2; pp_fail=1; else echo "ok: namespaces and PVCs are protected from prune/delete (${flags:-default render})"; fi
+done
+[ "$pp_fail" -eq 0 ] || fail=1
+
 step "component-agents CronJobs: staggered schedules, suspend knob, no runtime apt (Caissa#150)"
 ca_fail=0
 ca="$(helm template ci deploy/charts/component-agents)"
