@@ -17,7 +17,7 @@ fail=0; ok() { echo "ok:   $*"; }; bad() { echo "FAIL: $*" >&2; fail=1; }
 work() { rm -rf "$T/w"; git clone -q "$T/remote.git" "$T/w" 2>/dev/null; }
 val() { git -C "$T/remote.git" show main:"$1" 2>/dev/null; }
 tick() { val deploy/charts/occitan/values.yaml | sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: (sha-[0-9a-f]+).*/\1/p' | head -1; }
-sandbox() { val deploy/charts/guilhem/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+' | head -1; }
+sandbox() { val deploy/charts/guilhem/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1; }
 
 # 1) a lost push race: the first push is rejected by a pre-receive hook, the script redoes everything and succeeds
 cat > "$T/remote.git/hooks/pre-receive" <<HOOK
@@ -29,9 +29,9 @@ work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C1" >"$T/out" 2>&1 ) && rc=
 [ "$rc" -eq 0 ] && grep -q 'attempt 2' "$T/out" && ok "after a lost push the script retries and succeeds (attempt 2)" || { bad "race retry (rc=$rc)"; cat "$T/out" >&2; }
 want="sha-$(printf '%s' "$C1" | cut -c1-7)"
 [ "$(tick)" = "$want" ] && [ "$(sandbox)" = "guilhem-$want" ] && ok "both the caissa pin and the guilhem sandbox pin carry this build's sha after the retry"
-agent="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+).*/\1/p')"
+agent="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?).*/\1/p')"
 [ "$agent" = "guilhem-$want" ] && ok "the dispatcher agentImage is pinned too" || bad "dispatcher agentImage is '$agent', want guilhem-$want"
-ca="$(val deploy/charts/component-agents/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+' | head -1)"
+ca="$(val deploy/charts/component-agents/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1)"
 [ "$ca" = "guilhem-$want" ] && ok "the component-agents sandbox image is pinned" || bad "component-agents image is '$ca'" || bad "pins after retry: tick=$(tick) sandbox=$(sandbox) want=$want"
 rm -f "$T/remote.git/hooks/pre-receive"
 
@@ -46,6 +46,26 @@ before="$(git -C "$T/remote.git" rev-parse main)"
 work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 )
 [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "re-running the same build changes nothing" || bad "re-run changed main"
 bash scripts/ci-pin-images.sh notasha >/dev/null 2>&1 && bad "a non-sha argument was accepted" || ok "a non-sha argument is refused"
+
+# 3a) the combined tag (Caissa#172): a Fondament sha adds `-<fondament7>` to every guilhem sandbox pin, a Fondament-only change
+#     (same Caissa commit) yields a NEW tag, and the ordering guard still looks at the Caissa part only
+F1="aaaaaaa1111111111111111111111111111111aa"; F2="bbbbbbb2222222222222222222222222222222bb"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F1" >"$T/out" 2>&1 ) || { bad "pin with a fondament sha failed"; cat "$T/out" >&2; }
+c7="$(printf '%s' "$C2" | cut -c1-7)"
+for f in guilhem component-agents; do
+  v="$(val deploy/charts/$f/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1)"
+  [ "$v" = "guilhem-sha-$c7-aaaaaaa" ] && ok "$f carries the combined tag guilhem-sha-<caissa7>-<fondament7>" || bad "$f tag is '$v'"
+done
+v="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?).*/\1/p')"
+[ "$v" = "guilhem-sha-$c7-aaaaaaa" ] && ok "the dispatcher agentImage carries the combined tag" || bad "agentImage is '$v'"
+[ "$(tick)" = "sha-$c7" ] && ok "the caissa image pin is the Caissa sha only" || bad "tick pin is $(tick)"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F2" >"$T/out" 2>&1 ) || { bad "a Fondament-only change failed"; cat "$T/out" >&2; }
+[ "$(sandbox)" = "guilhem-sha-$c7-bbbbbbb" ] && ok "a Fondament-only change (same Caissa commit) gives a NEW tag, so the pin changes" || bad "fondament-only: $(sandbox)"
+before="$(git -C "$T/remote.git" rev-parse main)"; work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F2" >"$T/out" 2>&1 )
+[ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "re-running the same Caissa+Fondament build changes nothing" || bad "same combined build changed main"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C1" "$F1" >"$T/out" 2>&1 )
+[ "$(sandbox)" = "guilhem-sha-$c7-bbbbbbb" ] && grep -q 'newer commit' "$T/out" && ok "an OLDER Caissa build with another Fondament sha does not overwrite the newer pin" || bad "older caissa with fondament: $(sandbox) $(cat "$T/out")"
+( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "notasha" >/dev/null 2>&1 ) && bad "a bad fondament sha was accepted" || ok "a non-sha fondament argument is refused"
 
 # 3b) a renamed key must FAIL the step (not silently stay on an old sha), and nothing is pushed
 for spec in "deploy/charts/guilhem/values.yaml:s/^image:/imageX:/" "deploy/charts/component-agents/values.yaml:s/^image:/imageX:/" "deploy/charts/dispatcher/values.yaml:s/^agentImage:/agentImageX:/"; do

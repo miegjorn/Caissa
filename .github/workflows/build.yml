@@ -2,6 +2,10 @@ name: Build & push
 
 on:
   workflow_dispatch:
+  # Fondament sends this when its definitions change (Caissa#172). Caissa builds the guilhem image from the MAINS of all the repos it
+  # checks out, so a dispatch rebuilds and re-pins it with the new Fondament. (repository_dispatch always runs on the default branch.)
+  repository_dispatch:
+    types: [fondament-updated]
   push:
     branches: [main]
     paths:
@@ -105,8 +109,13 @@ jobs:
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
-    # No `concurrency` group on purpose: GitHub replaces a PENDING job in a group, so an older late job could cancel the newest. Ordering and
-    # push races are handled by scripts/ci-pin-images.sh (ancestry guard + bounded retry).
+    # Builds are SERIALIZED for main/dispatch events (Caissa#172): a build's content is "the mains of all five repos when it starts", not
+    # the event that queued it, so GitHub replacing a PENDING job with the newest arrival loses nothing (the newest build still includes
+    # every merged change). Without this, two overlapping builds that share one Caissa sha could pin in the wrong order. Pull requests
+    # get a group of their own (the run id), so they never delay or replace a main build. cancel-in-progress stays false.
+    concurrency:
+      group: build-guilhem-${{ github.event_name == 'pull_request' && github.run_id || 'main' }}
+      cancel-in-progress: false
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
@@ -183,18 +192,33 @@ jobs:
       - name: Build guilhem sandbox image
         run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament
 
+      # The tag records BOTH commits: guilhem-sha-<caissa7>-<fondament7>. A Fondament-only change (a dispatch with the same Caissa commit)
+      # then gets a new tag, so the pin changes and Guilhem rolls. Caissa's sha is the checkout's HEAD (for a dispatch that is main's HEAD
+      # when the build started), Fondament's is the HEAD of the Fondament checkout this image was built from.
+      - name: Compute the image tag
+        id: tag
+        run: |
+          C7=$(git rev-parse HEAD | head -c7)
+          F7=$(git -C ../Fondament rev-parse HEAD | head -c7)
+          echo "tag=guilhem-sha-${C7}-${F7}" >> "$GITHUB_OUTPUT"
+          echo "caissa=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "fondament=$(git -C ../Fondament rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Tag and push
         if: github.event_name != 'pull_request'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          SHA=$(echo "${{ github.sha }}" | head -c7)
-          docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
-          docker push ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
+          docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:$TAG
+          docker push ghcr.io/miegjorn/caissa-sandbox:$TAG
 
       - name: Update guilhem and caissa chart image tags
         # main only: a workflow_dispatch on another branch must never push a pin to main
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
-          PIN_SHA: ${{ github.sha }}
+          PIN_SHA: ${{ steps.tag.outputs.caissa }}
+          PIN_FONDAMENT: ${{ steps.tag.outputs.fondament }}
         # All the logic (edits inside a bounded push-retry loop, and a guard so an older build cannot overwrite a newer pin) is in
-        # scripts/ci-pin-images.sh, which helm-check exercises against a local bare repository.
-        run: bash scripts/ci-pin-images.sh "$PIN_SHA"
+        # scripts/ci-pin-images.sh, which helm-check exercises against a local bare repository. The guard looks at the Caissa
+        # commit only; the Fondament sha just makes the tag change when only Fondament did.
+        run: bash scripts/ci-pin-images.sh "$PIN_SHA" "$PIN_FONDAMENT"

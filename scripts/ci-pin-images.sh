@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # CI step (Caissa#121): pin the chart image tags to the commit whose images were just pushed, commit, and push to main with a bounded retry.
 #
-#   scripts/ci-pin-images.sh <full-commit-sha>        run from the root of a checkout of main (full history: fetch-depth 0)
+#   scripts/ci-pin-images.sh <full-caissa-sha> [<fondament-sha>]   run from the root of a checkout of main (full history: fetch-depth 0)
+#
+#   With the optional Fondament sha (full or at least 7 characters) the guilhem sandbox tag is `guilhem-sha-<caissa7>-<fondament7>`:
+#   a Fondament-only change then yields a NEW tag, so the pin changes and Guilhem rolls (Caissa#172). Without it the tag is
+#   `guilhem-sha-<caissa7>` as before. The ordering guard looks at the Caissa part only (the `caissa` image pin), which is a commit of THIS repo.
 #
 # - Guilhem sandbox image tags (`caissa-sandbox:guilhem-sha-*`: guilhem, component-agents, dispatcher `agentImage`; each pin is verified) and the `caissa` image pins (scripts/pin-caissa-image.sh) are applied INSIDE the
 #   retry loop: after a lost push race the working tree is reset to origin/main and everything is redone, so no edit is dropped.
@@ -9,7 +13,12 @@
 #   exits 0 without changing anything.
 # - Test hook: PIN_REMOTE (default origin) and PIN_BRANCH (default main) let a test point it at a local bare repository.
 set -euo pipefail
-FULL="${1:?usage: ci-pin-images.sh <full-commit-sha>}"
+FULL="${1:?usage: ci-pin-images.sh <full-caissa-sha> [<fondament-sha>]}"
+FOND="${2:-}"
+if [[ -n "$FOND" ]]; then
+  [[ "$FOND" =~ ^[0-9a-f]{7,40}$ ]] || { echo "error: '$FOND' is not a (short or full) commit sha" >&2; exit 1; }
+  FOND="$(printf '%s' "$FOND" | cut -c1-7)"
+fi
 [[ "$FULL" =~ ^[0-9a-f]{40}$ ]] || { echo "error: '$FULL' is not a full commit sha" >&2; exit 1; }
 SHA="$(printf '%s' "$FULL" | cut -c1-7)"
 REMOTE="${PIN_REMOTE:-origin}"; BRANCH="${PIN_BRANCH:-main}"
@@ -22,9 +31,10 @@ FILES=(deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.y
 # Pin one `caissa-sandbox:guilhem-sha-*` reference and VERIFY it: exactly one line `<key><image>:guilhem-sha-<SHA>` must exist afterwards, so a renamed or
 # removed key fails the step loudly instead of silently staying on an old sha (Caissa#144).
 sandbox_pin() { # <file> <key, e.g. "image: ">
-  local f="$1" key="$2" img="ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-"
-  sed -E "s|^(${key})${img}[0-9a-f]+|\\1${img}${SHA}|" "$f" > "$f.tmp" && cat "$f.tmp" > "$f"; rm -f "$f.tmp"
-  [[ "$(grep -cE "^${key}${img}${SHA}([^0-9a-f]|\$)" "$f")" -eq 1 ]] \
+  local f="$1" key="$2" img="ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-" want="$SHA${FOND:+-$FOND}"
+  # the current value may be `<sha>` or `<sha>-<sha>`; both are replaced by the wanted one
+  sed -E "s|^(${key})${img}[0-9a-f]+(-[0-9a-f]+)?|\\1${img}${want}|" "$f" > "$f.tmp" && cat "$f.tmp" > "$f"; rm -f "$f.tmp"
+  [[ "$(grep -cE "^${key}${img}${want}([^0-9a-f-]|\$)" "$f")" -eq 1 ]] \
     || { echo "error: $f: no line '${key}${img}<sha>' was found to pin (renamed or removed key?)" >&2; return 1; }
 }
 
@@ -55,7 +65,7 @@ for attempt in 1 2 3 4 5; do
   apply_pins
   git add "${FILES[@]}"
   if git diff --staged --quiet; then echo "nothing to change (already pinned to $SHA)"; exit 0; fi
-  git commit -q -m "chore(ci): update guilhem and caissa images to sha-$SHA [skip ci]"
+  git commit -q -m "chore(ci): update guilhem and caissa images to sha-$SHA${FOND:+ (fondament $FOND)} [skip ci]"
   if git push -q "$REMOTE" "HEAD:$BRANCH"; then echo "pinned the images to sha-$SHA (attempt $attempt)"; exit 0; fi
   echo "push failed (attempt $attempt): main moved; resetting to $REMOTE/$BRANCH and redoing the edits" >&2
   sleep $((attempt * 2))

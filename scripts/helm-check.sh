@@ -309,6 +309,16 @@ else echo "FAIL: a YAML file under .github does not parse: $(printf '%s' "$out" 
 rm -rf "$yd"
 [ "$yml_fail" -eq 0 ] || fail=1
 
+step "build-guilhem: single writer of the guilhem image (Caissa#172)"
+bg_fail=0
+bw=.github/workflows/build.yml
+grep -qE '^  repository_dispatch:' "$bw" && grep -qE 'types: \[fondament-updated\]' "$bw" && echo "ok: build.yml builds on repository_dispatch fondament-updated" || { echo "FAIL: build.yml has no repository_dispatch fondament-updated trigger" >&2; bg_fail=1; }
+bgj="$(awk '/^  build-guilhem:/{f=1;next} f&&/^  [a-z]/{exit} f' "$bw")"
+{ grep -q "group: build-guilhem-\${{ github.event_name == 'pull_request' && github.run_id || 'main' }}" <<<"$bgj" && grep -q 'cancel-in-progress: false' <<<"$bgj"; } \
+  && echo "ok: build-guilhem is serialized for main (one group), pull requests get their own, never cancelled" || { echo "FAIL: build-guilhem lacks the serializing concurrency group" >&2; bg_fail=1; }
+grep -q 'guilhem-sha-${C7}-${F7}' "$bw" && grep -q 'ci-pin-images.sh "$PIN_SHA" "$PIN_FONDAMENT"' "$bw" && echo "ok: the image tag records both commits and the pin step passes both" || { echo "FAIL: build.yml does not tag/pin with <caissa7>-<fondament7>" >&2; bg_fail=1; }
+[ "$bg_fail" -eq 0 ] || fail=1
+
 step "pin-image composite action: ordered, race-safe pin (Caissa#163)"
 if ! scripts/test-pin-image-action.sh; then echo "FAIL: pin-image action test" >&2; fail=1; fi
 
