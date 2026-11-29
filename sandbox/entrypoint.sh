@@ -175,7 +175,9 @@ if [ -n "${TASK:-}" ]; then
     SYSTEM=$(cat /workspace/CLAUDE.md 2>/dev/null | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))' || echo '""')
     USER=$(cat /tmp/agent-task.txt | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')
     MODEL_JSON=$(python3 -c 'import sys,json; print(json.dumps(sys.argv[1]))' "$MODEL")
-    OUTPUT=$(curl -s --proto '=https' --max-redirs 0 -H "Authorization: Bearer ${_API_KEY}" \
+    # --- curl-stdin-config begin (Caissa#137: the API key goes in a stdin curl config, never in argv)
+    _CURL_AUTH=$(printf '%s' "$_API_KEY" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')
+    OUTPUT=$(printf 'header = "Authorization: Bearer %s"\n' "$_CURL_AUTH" | curl -s -K - --proto '=https' --max-redirs 0 \
       -H "Content-Type: application/json" \
       -d "{\"model\": $MODEL_JSON, \"messages\": [{\"role\":\"system\",\"content\":$SYSTEM},{\"role\":\"user\",\"content\":$USER}]}" \
       "${_API_BASE}/chat/completions" | python3 -c '
@@ -183,6 +185,7 @@ import sys, json
 data = json.load(sys.stdin)
 print(data.get("choices",[{}])[0].get("message",{}).get("content",""))
 ' 2>&1) || true
+    # --- curl-stdin-config end
   fi
 
   # Post the result to Farga as a Signal under the session project.

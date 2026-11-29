@@ -5,13 +5,15 @@ cd "$(dirname "$0")/.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail=0
 case_() { # <expect: bad|ok> <relative path> <content> <label>
-  rm -rf "$T/r"; mkdir -p "$T/r/scripts" "$T/r/docs" "$T/r/deploy" "$T/r/.github/workflows"
+  rm -rf "$T/r"; mkdir -p "$T/r/scripts" "$T/r/docs" "$T/r/deploy" "$T/r/.github/workflows" "$T/r/sandbox"
   mkdir -p "$(dirname "$T/r/$2")"; printf '%b' "$3" > "$T/r/$2"
   rc=0; python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || rc=$?
   case "$rc" in 0) got=ok ;; 1) got=bad ;; *) got="error(exit $rc)" ;; esac   # `bad` means exit 1 exactly: a crash or an unscannable tree is not a detection
   [ "$got" = "$1" ] && echo "ok:   $4" || { echo "FAIL: $4 (expected $1, got $got)" >&2; fail=1; }
 }
 case_ ok  scripts/a.sh 'echo hello\n' "a clean script passes"
+case_ bad sandbox/a.sh 'curl -H "Authorization: Bearer ${KEY}" https://x\n' "sandbox/ is scanned: a bearer token in curl's argv"
+case_ ok  sandbox/a.sh 'printf "header = \"Authorization: Bearer %%s\"\\n" "$K" | curl -K - https://x\n' "sandbox/: the stdin curl config form passes"
 case_ bad scripts/a.sh 'kubectl create secret generic a --from-literal=k=v\n' "--from-literal"
 case_ bad scripts/a.sh 'kubectl create secret docker-registry r \\\n  --docker-password=x\n' "--docker-password on a continuation line"
 case_ bad deploy/a.yaml 'args:\n  - --password=$(X)\n' "a YAML args item --password=..."

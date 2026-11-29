@@ -29,7 +29,7 @@ itself); allow-list a file by exact path in SKIP if one appears. Also: a YAML fo
 import os, re, sys
 
 ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-DIRS = ["scripts", "docs", "deploy", ".github"]
+DIRS = ["scripts", "docs", "deploy", ".github", "sandbox"]
 SKIP = re.compile(r"^(scripts/check-secrets-argv\.py|scripts/helm-check\.sh|scripts/test-[^/]+|scripts/fixtures/secrets-argv/.*|docs/proposals/farga-write-token\.md)$")
 LEGACY_MAX = 4000
 

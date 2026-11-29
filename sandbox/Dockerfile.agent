@@ -21,7 +21,7 @@ FROM node:20-trixie-slim
 # OpenBao (see the guilhem chart initContainer).
 ARG GH_VER=2.95.0
 ARG GLAB_VER=1.103.0
-RUN set -eux; \
+RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends python3 git curl ca-certificates; \
     curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VER}/gh_${GH_VER}_linux_amd64.tar.gz" -o /tmp/gh.tgz; \

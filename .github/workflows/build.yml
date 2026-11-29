@@ -39,6 +39,9 @@ jobs:
       - name: Test the entrypoint OAuth precedence (Caissa#124)
         run: sh sandbox/test-entrypoint-oauth.sh
 
+      - name: Test that sandbox credentials stay out of curl's argv (Caissa#137)
+        run: sh sandbox/test-curl-argv.sh
+
       # caissa-core → amassada-core → fondament-core (transitive path deps),
       # plus corrier-core and nervi-core (Corrièr Matrix-gateway cutover).
       # Check out all four upstream repos as named build contexts.
