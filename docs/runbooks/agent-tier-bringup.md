@@ -12,6 +12,11 @@ agents one at a time (section 3), (d) the root Secret removal (section 4), (e) t
 Rule for every command: never print a token or password. Names and exit codes only.
 
 ## 0. Preconditions (read-only)
+- **Gardian has a persistent token store (Caissa#77) BEFORE the OpenBao wave and the agent tier.** Gardian's default token store is in memory, so every Gardian
+  restart or roll invalidates all agent tokens until callers re-authenticate (and the Farga write-token minter must be re-run). Do the rollout in
+  `docs/runbooks/gardian-token-store.md` first (`scripts/setup-gardian-token-store.sh`, then `gardian.tokenStore.enabled: true`). Verify, as that runbook says:
+  the Gardian log line says the store is openbao (not "in-memory; tokens are lost on restart"); issue a token, `kubectl -n occitan-system rollout restart deploy/gardian`,
+  and the same token still resolves; `DELETE /tokens/:id` with the root token then gives 401. Until this holds, anything in sections 1 to 5 can break at the next Gardian roll.
 - OpenBao is unsealed and Gardian answers; `kubectl -n occitan-system get deploy openbao gardian farga` are Available.
 - The secrets the tokens will read exist in OpenBao. Check **presence only** (exit code, no value), from the OpenBao pod with the root token on stdin:
   ```bash
@@ -78,6 +83,15 @@ Prerequisites in namespace `agents` (check, do not create blindly): `ghcr-creds`
 `oauth-token` optional), `farga-write-token`, the scoped Secrets from step 1, and in `occitan-system`: Farga, Fondament, Gardian, nervi-mcp and the
 NATS server reachable (`nervi-nats`).
 
+**Chart knobs from #153 (check them before the first sync).** The CronJobs take `cronjobs.<job>.suspend` and `cronjobs.<job>.schedule` for `ingest`, `issueSync` and
+`scan`; `cronjobs.stagger.enabled` (default on, `stepMinutes: 5`) spreads the eight agents' schedules so they do not all start together; the issue-sync job runs
+`issueSyncImage` (default: the agent image) with no runtime `apt-get`; the agent memory limit is 768Mi. The local manifests suspend issue-sync
+(`cronjobs.issueSync.suspend: true`) until the GitHub App credentials are real; do not unsuspend it before then.
+
+**Farga project name.** The agents' `FARGA_PROJECT` defaults to the agent's own name (`gardian`, `cor`, ...), but the cluster's Farga docs tree has a single
+top-level project, `occitan`, with the components as directories (amassada, caissa, charradissa, cor, farga, fondament, gardian). Those per-agent projects do not
+exist there. Set `fargaProject: occitan` in the component-agents values (the Application's `helm.values`) before the first run, and check `GET /projects`.
+
 1. **Dispatcher first, before the OpenBao wave** (`kubectl apply -f deploy/apps-manual/dispatcher.yaml` in the Occitan repo; no tokens involved at this point: it runs on its defaults, and
    its `openbaoTokenSecret` is switched to `openbao-token-jobs` in section 2, row 3). The agents call its MCP endpoint. Wait Healthy.
 2. **Component agents, one first.** The chart deploys every name in `agents:`; for the first run override the list to a single agent (for example
@@ -134,10 +148,14 @@ the Farga write-token rollout to switch the mode (`FARGA_AUTH_MODE`), with `kube
   installation token cannot be minted. The ingest/issue-sync/scan CronJobs print "continuing without a fresh GitHub token" and then cannot read private
   repos or open issues. Seed the real values first (`scripts/seed-secret.sh`, one field at a time with `--field`/`--create`).
 - **Direct Anthropic HTTP calls (Caissa#123)**: graph extraction, Amassada dispatch, the Farga librarian and the Charradissa responder call
-  `api.anthropic.com` with `x-api-key`. With an OAuth token in `oauth-token` they fail (401) and need a real API key. Turns still work (they use the
-  `claude` CLI); graph context is not updated.
-- **Ingest CronJobs need a Farga project**: `caissa ingest --component <name>` writes into Farga project `<name>` (`FARGA_PROJECT`), which must exist in
-  Farga's docs tree/graph; check `GET /projects` or the component's `docs/projects/occitan/<name>` first, otherwise the Job fails on its first write.
+  `api.anthropic.com` with `x-api-key`, so they need a real console API key, not an OAuth token. **Fixed for the `agents` namespace**: the `anthropic`
+  Secret there holds the console key (`api-key`) and Guilhem's graph extraction works (no `extraction API error` or 401, stored graph layers present).
+  Still true for `occitan-system/anthropic` (Charradissa, which no longer needs it) and for **Farga** (the librarian needs its own key wiring). Turns
+  use the `claude` CLI and never depended on this.
+- **Ingest CronJobs and the Farga project**: `caissa ingest --component <name>` does **not** use `FARGA_PROJECT`; it always writes the `[<name>][codebase]` and
+  `[<name>][architecture]` nodes into project `occitan` with the component as a scope, which matches the cluster's docs tree (one project, component directories).
+  `FARGA_PROJECT` is read by `caissa listen` (the agent Deployment), so the trap is there: leave the chart default and the agents work in a project that does not
+  exist. Set `fargaProject: occitan` (see section 3). `caissa ingest` needs no change.
 - **No Matrix users for the agents** (above): fine for now, blocks per-agent Matrix sessions.
 - **`matrixBootstrap.image`** has no consumer; nothing registers Matrix users.
 - Real convergence times, the restart behaviour of the guilhem and agent pods while OpenBao is down, and the Farga writer counters on a live cluster are

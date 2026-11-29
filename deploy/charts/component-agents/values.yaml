@@ -35,6 +35,12 @@ issueSyncImage: ""
 # The three CronJobs per agent (`<name>-ingest`, `<name>-issue-sync`, `<name>-scan`). `suspend: true` pauses one kind for all agents (CronJob
 # `spec.suspend`). `schedule` is the base cron expression; with `stagger.enabled` the (numeric) MINUTE field is shifted by agent index x
 # `stepMinutes` (mod 60), so the 8 agents do not start in the same minute (default step 5 -> minutes 0, 5, ... 35).
+# Farga project the agents read and write (FARGA_PROJECT, used by `caissa listen`). Empty (default) = each agent uses its own
+# name (gardian, cor, ...), which only works if Farga has a top-level project of that name. The cluster's docs tree has ONE
+# top-level project, `occitan`, with the components as directories, so on that cluster set this to `occitan`.
+# (`caissa ingest` ignores it: it always writes project `occitan` with the component as a scope.)
+fargaProject: ""
+
 cronjobs:
   stagger:
     enabled: true
