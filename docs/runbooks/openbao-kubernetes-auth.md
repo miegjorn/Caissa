@@ -3,7 +3,7 @@
 Tracking: Caissa#104 (ServiceAccounts + auth-delegator, chart flag) and Caissa#105 (this bootstrap). Part of Gardian#12.
 
 Nothing here changes how Gardian authenticates (it still uses a static `BAO_TOKEN`, Caissa#77). This only makes Kubernetes
-auth available, with a read-only role for the Charradissa provisioner (and for Guilhem once its policy exists).
+auth available, with a read-only role for the Charradissa provisioner (exact path `secret/occitan/synapse-admin-token` only, no wildcard) (and for Guilhem once its policy exists).
 
 ## Order matters
 1. **Sync the chart with `openbaoKubernetesAuth.enabled: true`** (the `occitan` ArgoCD app values). This creates ServiceAccounts
@@ -23,8 +23,9 @@ auth available, with a read-only role for the Charradissa provisioner (and for G
    (for example temporarily set `replicas: 1` on the Charradissa Deployment, or a one-off pod with that `serviceAccountName`):
    - `bao write -field=token auth/kubernetes/login role=charradissa-provisioner jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token`
      must succeed (do not print the token; export it as `BAO_TOKEN` through a variable, not a command line, in a shared shell);
-   - with that token, `bao kv get secret/occitan/<an-existing-secret>` succeeds and `bao kv get secret/_gardian/tokens/by-id/x`
-     and `bao kv list secret/` are denied (403). Record the results on Gardian#12.
+   - with that token, `bao kv get -field=token secret/occitan/synapse-admin-token` succeeds (do not print it; redirect to /dev/null)
+     and these are denied (403): `bao kv get secret/occitan/anthropic` (any other secret), `bao kv get secret/_gardian/tokens/by-id/x`,
+     `bao kv list secret/`. Record the results on Gardian#12.
 6. `bao auth list` shows `kubernetes/`.
 
 ## Rollback

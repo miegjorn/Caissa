@@ -45,7 +45,7 @@ run() { scripts/setup-openbao-kubernetes-auth.sh "$@" >"$T/out" 2>&1 && return 0
 
 reset; run && ok "first run: exit 0" || { bad "first run failed"; cat "$T/out" >&2; }
 [ "$(wc -l < "$T/enables.log")" -eq 1 ] && ok "auth enable kubernetes ran once" || bad "auth enable count"
-grep -qxF 'path "secret/data/occitan/*" {' "$T/state/pol.provisioner-read" && ok "provisioner-read grants the data path" || bad "provisioner policy path"
+grep -qxF 'path "secret/data/occitan/synapse-admin-token" {' "$T/state/pol.provisioner-read" && [ "$(grep -c '^path ' "$T/state/pol.provisioner-read")" -eq 1 ] && ! grep -q '\*' <(grep -vE '^#' "$T/state/pol.provisioner-read") && ok "provisioner-read grants ONE exact path (synapse-admin-token), no wildcard" || bad "provisioner policy path"
 if [ "$(grep -c 'capabilities' "$T/state/pol.provisioner-read")" -eq 1 ] && grep -q 'capabilities = \["read"\]' "$T/state/pol.provisioner-read" && ! grep -vE '^#' "$T/state/pol.provisioner-read" | grep -qE 'list|metadata|create|update|delete|sudo|sys/'; then ok "provisioner-read is read-only: no list, metadata, write or sys/"; else bad "provisioner policy too wide"; fi
 grep -q 'bound_service_account_names=charradissa-provisioner bound_service_account_namespaces=occitan-system token_policies=provisioner-read token_ttl=15m' "$T/state/role.charradissa-provisioner" && ok "role charradissa-provisioner is bound to its SA name AND namespace with a 15m TTL" || bad "charradissa role: $(cat "$T/state/role.charradissa-provisioner" 2>/dev/null)"
 [ ! -e "$T/state/role.guilhem" ] && grep -q 'warning: policy consumer-guilhem-read does not exist' "$T/out" && ok "guilhem role is skipped with a warning while its policy does not exist (no wider policy substituted)" || bad "guilhem role should be skipped"
