@@ -1,6 +1,6 @@
 # caissa binary image used for all component agent pods.
 # Same binary as Guilhem — only the Farga project context differs.
-image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-675f644
+image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-943f276
 # OpenBao image for the `fetch-tokens` initContainers (it provides the `bao` CLI). Pinned: `latest` is not
 # reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
 # the occitan chart's openbao.image.
@@ -10,6 +10,12 @@ openbaoImage: openbao/openbao:2.3.1
 # (Caissa#86): `openbao-token-agents` for this chart (and `openbao-token-guilhem` for the guilhem chart).
 # Runbook: docs/runbooks/openbao-consumer-tokens.md
 openbaoTokenSecret: openbao
+
+# One scoped OpenBao token per component agent (Caissa#117): each agent Deployment's fetch-tokens initContainer reads
+# `openbao-token-agent-<name>` (gitlab, github-app and only ITS OWN Matrix password) instead of the shared `openbaoTokenSecret`.
+# Create them first: scripts/setup-openbao-consumer-tokens.sh --per-component. The issue-sync/ingest CronJobs keep using
+# openbaoJobsTokenSecret. Default false (renders identically to before).
+openbaoTokenPerComponent: false
 
 # How the Secret `anthropic` is used (Caissa#124); see the guilhem chart. `api-key` (default) or `oauth`.
 anthropic:

@@ -88,7 +88,7 @@ farga:
 # ─── Tick poller (self-paced periodic-skill wake delivery) ───────────────────
 tickPoller:
   image: ghcr.io/miegjorn/caissa
-  imageTag: latest # CI writes sha-<sha> here on every main push, matching guilhem's own imageTag convention
+  imageTag: sha-943f276 # CI writes sha-<sha> here on every main push, matching guilhem's own imageTag convention
 # ─── Scoped OpenBao tokens for the fetch-tokens consumers (Caissa#86) ─────────
 # OFF by default (everything keeps using the OpenBao ROOT token from the `openbao` Secret). When enabled, the Farga
 # minter's fetch-admin-secrets initContainer uses Secret `openbao-token-minter` (read on gardian-root-token and
@@ -102,6 +102,9 @@ openbaoTokens:
     schedule: "37 4 * * 0"
     # One renewal CronJob per group that actually has a token (created by scripts/setup-openbao-consumer-tokens.sh).
     # A CronJob whose Secret does not exist would sit in CreateContainerConfigError, so enable only what you created.
+    # Per-component agent tokens (openbao-token-agent-<name>, scripts/setup-openbao-consumer-tokens.sh --per-component): list the component
+    # names whose token exists, e.g. [gardian, fondament, ...]. Default none.
+    components: []
     groups:
       guilhem: true
       agents: true
@@ -117,7 +120,7 @@ openbaoTokens:
 fargaWriteToken:
   enabled: false
   image: ghcr.io/miegjorn/caissa
-  imageTag: latest
+  imageTag: sha-943f276
   # Daily self-heal: a re-run with an unchanged value rewrites nothing. After re-seeding the secret
   # for a rotation, trigger it now: kubectl create job -n occitan-system --from=cronjob/farga-token-minter mint-now
   schedule: "17 3 * * *"
@@ -267,7 +270,7 @@ matrixBootstrap:
   # image guilhem's chart calls caissaImage for sidecars that only need to
   # run one caissa subcommand. Must NOT be the heavy caissa-sandbox image
   # (that's a different build, doesn't need to track this one's tag at all).
-  image: ghcr.io/miegjorn/caissa:latest
+  image: ghcr.io/miegjorn/caissa:sha-943f276
   imagePullSecrets:
     - name: ghcr-creds
 # no-op: branch-protection gate verification 2026-07-01T17:02:23Z

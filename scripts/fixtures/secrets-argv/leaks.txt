@@ -1,0 +1,74 @@
+kubectl create secret generic a --from-literal=k=v
+kubectl create secret docker-registry r --docker-username=u --docker-password=hunter2
+argocd login host --username admin --password hunter2
+argocd app sync x --auth-token abc
+gh api x --token abc
+tool --token=abc
+tool --github-token=abc
+tool --client-secret abc
+tool --api-key=abc
+tool --apikey abc
+tool --oauth2-bearer abc https://x
+curl --proxy-user a:b https://x
+ARGS=--password=x
+export O=--token=abc
+tool --extra=--password=x
+openssl dgst -sha1 -hmac "$K"
+openssl dgst -sha1 -hmacKEY
+openssl dgst -macopt hexkey:$K
+openssl dgst -macopt key:$K
+curl -u a:b https://x
+curl -su a:b https://x
+curl --user a:b https://x
+curl --user=a:b https://x
+curl -H "Authorization: Bearer $T" https://x
+curl -H'Authorization: Bearer x' https://x
+curl -H"Authorization: Bearer x" https://x
+curl --header "Authorization: Bearer x" https://x
+curl --header="Authorization: Bearer x" https://x
+curl --header='Authorization: Bearer x' https://x
+curl -H "PRIVATE-TOKEN: $T" https://x
+curl -H "X-API-Key: $T" https://x
+curl -H "X-Vault-Token: $T" https://x
+curl -H "Cookie: s=$T" https://x
+curl -sH "Authorization: x" https://x
+curl -H $'Authorization: Bearer x' https://x
+curl -H ' Authorization: Bearer x' https://x
+curl 'h?a=1&b=2' -H 'Authorization: Bearer x'
+curl -d 'a;b' -H 'Authorization: Bearer x' h
+curl -w '%{http_code}|x' -H 'X-Api-Token: x' h
+curl -d 'a=1&b=2' -u u:p h
+curl h 2>&1 -u a:b
+curl h &>/dev/null -u a:b
+curl h >/dev/null 2>&1 -H 'Authorization: x'
+sh -c "curl 'h?a=1&b=2' -u a:b"
+sh -c 'curl -u a:b https://x'
+kubectl exec p -- sh -c "curl -H 'Authorization: Bearer x' https://x"
+foo;curl -u a:b https://x
+foo && curl -u a:b https://x
+foo | curl -u a:b https://x
+\curl -u a:b https://x
+/usr/bin/curl -u a:b https://x
+${CURL:-curl} -u a:b https://x
+"${CURL_BIN:-curl}" -u a:b https://x
+x=$(curl -u a:b https://x)
+x=`curl -u a:b https://x`
+command: ["sh","-c","curl -u a:b https://x"]
+command: ["x", "--password", "y"]
+command: ["argocd", "--auth-token", "$(T)"]
+command: ["x", "--client-secret", "$(X)"]
+run: "curl -u a:b https://x"
+docker login ghcr.io -u me -p pw
+docker login ghcr.io -u me -ppw
+podman login ghcr.io -u me -p pw
+helm registry login ghcr.io -u me -p pw
+set -x
+set -euxo pipefail
+set -o xtrace
+set -e -x
+bash -x run.sh
+bash -e -x run.sh
+bash -o pipefail -x run.sh
+bash -o xtrace run.sh
+bash --login -x run.sh
+sh -ex run.sh

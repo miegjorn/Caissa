@@ -28,7 +28,7 @@ auth available, with a read-only role for the Charradissa provisioner (exact pat
      then show only `.auth.policies` (must be exactly `["provisioner-read"]`, no `default`) and `.auth.lease_duration` (900 or less), and
      `rm /tmp/login.json` afterwards; take `.auth.client_token` into `BAO_TOKEN` for the next checks without echoing it;
    - allowed (print only the exit code, never the value): `bao kv get -field=token secret/occitan/synapse-admin-token >/dev/null 2>&1; echo $?`
-     must print `0`. The field is `token`, which is what Guilhem's `fetch-tokens` reads (Caissa#107: seed with `scripts/seed-secret.sh occitan/synapse-admin-token --field token`);
+     must print `0`. The field is `token`, which is what Guilhem's `fetch-tokens` reads (Caissa#107: seed with `scripts/seed-secret.sh occitan/synapse-admin-token --field token --create` the first time (without `--create` a missing secret is refused; later updates need no `--create`));
    - **must all be denied** (each prints a non-zero exit code; redirect everything so a wrong policy cannot print a secret):
      `bao kv get secret/occitan/gardian-root-token >/dev/null 2>&1; echo $?`, the same for `secret/occitan/gardian-api-key`,
      `secret/occitan/anthropic`, `secret/_gardian/tokens/by-id/x`, and `bao kv list secret/ >/dev/null 2>&1; echo $?`, `bao kv list secret/occitan >/dev/null 2>&1; echo $?`;

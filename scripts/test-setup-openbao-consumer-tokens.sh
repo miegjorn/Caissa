@@ -116,6 +116,44 @@ printf '%s' "ACC-99" > "$T/secret.accessor.openbao-token-jobs"
 scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
 grep -q 'already gone' "$T/out" && ok "an explicit 'invalid accessor' answer is reported as already gone" || bad "already-gone case"
 
+# per-component tokens (Caissa#117): one token per agent with ONLY its own Matrix password
+reset; scripts/setup-openbao-consumer-tokens.sh --per-component >"$T/out" 2>&1 && rc=0 || rc=$?
+[ "$rc" -eq 0 ] && ok "--per-component: exit 0" || { bad "--per-component failed"; cat "$T/out" >&2; }
+n=$(ls "$T"/pol/consumer-agent-*-read 2>/dev/null | wc -l | tr -d ' '); [ "$n" -eq 8 ] && ok "--per-component creates one policy per component agent (8)" || bad "expected 8 agent policies, got $n"
+hasc() { grep -qxF "path \"secret/data/occitan/$2\" {" "$T/pol/consumer-agent-$1-read"; }
+{ hasc nervi matrix/nervi-password && ! hasc nervi matrix/farga-password && ! hasc nervi matrix/guilhem-password && ! hasc nervi synapse-admin-token && hasc nervi gitlab; } \
+  && ok "agent-nervi may read its own Matrix password and gitlab/github-app only (not another component's, not Guilhem's)" || bad "agent-nervi paths"
+grep -qx "openbao-token-agent-nervi agents" "$T/applied.txt" && grep -qx "openbao-token-agent-farga agents" "$T/applied.txt" && ok "per-component Secrets are applied in the agents namespace" || bad "per-component secrets: $(tr '\n' ';' < "$T/applied.txt")"
+[ ! -e "$T/pol/consumer-agents-read" ] && ok "--per-component does not re-mint the shared 'agents' token" || bad "--per-component re-created the shared agents token"
+# pre-minted base tokens survive a later --per-component run untouched (not re-minted, not revoked)
+reset; scripts/setup-openbao-consumer-tokens.sh --only guilhem >/dev/null 2>&1; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1; scripts/setup-openbao-consumer-tokens.sh --only minter >/dev/null 2>&1
+before_acc="$(cat "$T"/secret.accessor.openbao-token-guilhem "$T"/secret.accessor.openbao-token-jobs "$T"/secret.accessor.openbao-token-minter)"; : > "$T/revoked.txt"
+scripts/setup-openbao-consumer-tokens.sh --per-component >"$T/out" 2>&1 || bad "--per-component after pre-minting failed"
+after_acc="$(cat "$T"/secret.accessor.openbao-token-guilhem "$T"/secret.accessor.openbao-token-jobs "$T"/secret.accessor.openbao-token-minter)"
+{ [ "$before_acc" = "$after_acc" ] && [ ! -s "$T/revoked.txt" ]; } && ok "pre-minted guilhem/jobs/minter tokens are untouched and nothing is revoked by --per-component" || bad "--per-component disturbed pre-minted tokens (revoked: $(cat "$T/revoked.txt"))"
+scripts/setup-openbao-consumer-tokens.sh --per-component --components "" >/dev/null 2>&1 && bad "--per-component with no components exited 0" || ok "--per-component with an empty component list fails instead of creating nothing"
+reset; scripts/setup-openbao-consumer-tokens.sh --per-component >"$T/out" 2>&1
+[ ! -e "$T/pol/consumer-guilhem-read" ] && [ ! -e "$T/pol/consumer-jobs-read" ] && [ ! -e "$T/pol/consumer-minter-read" ] && ok "--per-component touches only the agent-* groups (guilhem, jobs and minter keep their running tokens)" || bad "--per-component re-minted a base group"
+# the init containers' probe: an agent token is exercised on ITS OWN Matrix path, not on a path it may not read
+grep -q 'kv get -field=value secret/occitan/matrix/nervi-password' "$T/bao.log" && ok "agent-nervi's token was proven with its own Matrix path" || bad "own-path probe missing"
+[ "$(grep -c 'kv get -field=value secret/occitan/matrix/' "$T/bao.log")" -eq 8 ] && ! grep -q 'kv get -field=value secret/occitan/gitlab' "$T/bao.log" \
+  && ok "each of the 8 agent tokens is probed once, on a Matrix path (never on the shared gitlab path)" || bad "agent probes: $(grep -c 'kv get' "$T/bao.log") kv gets"
+# the sibling denial must really run for agent groups: the bao log shows capability checks of agent-nervi's accessor on other components' paths
+nervi_acc="$(grep -o 'ACC-[0-9]*' "$T/secret.accessor.openbao-token-agent-nervi")"
+for other in farga gardian guilhem; do
+  grep -q "token capabilities -accessor $nervi_acc secret/data/occitan/matrix/$other-password" "$T/bao.log" && ok "agent-nervi was checked (as root) against $other's password path" || bad "no sibling denial check for $other"
+done
+grep -q "token capabilities -accessor $nervi_acc secret/data/occitan/synapse-admin-token" "$T/bao.log" && ok "agent-nervi was checked against the Synapse admin token" || bad "no synapse-admin-token denial check"
+# a tampered accessor for a per-component Secret is handled like the others
+reset; scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >/dev/null 2>&1
+printf '%s' "ACC-1; touch $T/PWNED2" > "$T/secret.accessor.openbao-token-agent-nervi"
+scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >"$T/out" 2>&1 || true
+{ [ ! -e "$T/PWNED2" ] && grep -q 'malformed' "$T/out"; } && ok "a tampered per-component accessor is not executed" || bad "per-component tamper"
+for bad_c in "Nervi" "nervi-" "1nervi" "a.b"; do scripts/setup-openbao-consumer-tokens.sh --dry-run --components "$bad_c" >/dev/null 2>&1 && bad "component name accepted: $bad_c" || ok "component name refused: $bad_c"; done
+reset; scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1; ls "$T"/pol/consumer-agent-* >/dev/null 2>&1 && bad "per-component groups created without the flag" || ok "per-component groups are opt-in (not created by default)"
+reset; scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >"$T/out" 2>&1 && [ -e "$T/pol/consumer-agent-nervi-read" ] && [ ! -e "$T/pol/consumer-agent-farga-read" ] && ok "--only agent-nervi creates just that token" || bad "--only agent-nervi"
+scripts/setup-openbao-consumer-tokens.sh --only agent-bogus >/dev/null 2>&1 && bad "an unknown component group was accepted" || ok "--only agent-<unknown> is refused"
+
 reset; FAKE_WIDE=1 scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1 && rc=0 || rc=$?
 { [ "$rc" -ne 0 ] && grep -q "too wide" "$T/out" && [ ! -s "$T/applied.txt" ] && [ -s "$T/revoked.txt" ]; } && ok "a too-wide token is rejected, REVOKED, and its Secret is NOT written" || bad "too-wide accepted (rc=$rc, applied=$(cat "$T/applied.txt"))"
 

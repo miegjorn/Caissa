@@ -47,21 +47,25 @@ jobs:
           repository: miegjorn/Amassada
           path: amassada-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
       - uses: actions/checkout@v4
         with:
           repository: miegjorn/Fondament
           path: fondament-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
       - uses: actions/checkout@v4
         with:
           repository: miegjorn/Corrier
           path: corrier-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
       - uses: actions/checkout@v4
         with:
           repository: miegjorn/nervi
           path: nervi-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
 
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -81,6 +85,8 @@ jobs:
         with:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
+          # org.opencontainers.image.revision etc.: lets a running digest be mapped back to its commit (Caissa#121)
+          labels: ${{ steps.meta.outputs.labels }}
           build-contexts: |
             amassada=./amassada-src
             fondament=./fondament-src
@@ -96,6 +102,8 @@ jobs:
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
+    # No `concurrency` group on purpose: GitHub replaces a PENDING job in a group, so an older late job could cancel the newest. Ordering and
+    # push races are handled by scripts/ci-pin-images.sh (ancestry guard + bounded retry).
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
@@ -118,11 +126,13 @@ jobs:
         with:
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
           path: Caissa
+          fetch-depth: 0   # the pin step orders builds by ancestry (scripts/ci-pin-images.sh)
 
       - uses: actions/checkout@v4
         with:
           repository: miegjorn/Fondament
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: Fondament
 
@@ -130,6 +140,7 @@ jobs:
         with:
           repository: miegjorn/Amassada
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: Amassada
 
@@ -137,6 +148,7 @@ jobs:
         with:
           repository: miegjorn/Corrier
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: Corrier
 
@@ -144,6 +156,7 @@ jobs:
         with:
           repository: miegjorn/nervi
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: nervi
 
@@ -174,17 +187,11 @@ jobs:
           docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
           docker push ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
 
-      - name: Update guilhem chart image tag
-        if: github.event_name != 'pull_request'
-        run: |
-          SHA=$(echo "${{ github.sha }}" | head -c7)
-          sed -i "s|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-.*|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA|" \
-            deploy/charts/guilhem/values.yaml
-          sed -i "s|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-.*|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA|" \
-            deploy/charts/component-agents/values.yaml
-          git config user.name "caissa-ci"
-          git config user.email "ci@miegjorn.dev"
-          git add deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml
-          git diff --staged --quiet || git commit -m "chore(ci): update guilhem image to sha-$SHA [skip ci]"
-          git pull --rebase origin main
-          git push
+      - name: Update guilhem and caissa chart image tags
+        # main only: a workflow_dispatch on another branch must never push a pin to main
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          PIN_SHA: ${{ github.sha }}
+        # All the logic (edits inside a bounded push-retry loop, and a guard so an older build cannot overwrite a newer pin) is in
+        # scripts/ci-pin-images.sh, which helm-check exercises against a local bare repository.
+        run: bash scripts/ci-pin-images.sh "$PIN_SHA"

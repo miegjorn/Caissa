@@ -1,7 +1,7 @@
 # Guilhem agent chart values.
 # Image is built by: caissa build guilhem
 
-image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-675f644
+image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-943f276
 generation: guilhem
 # OpenBao image for the `fetch-tokens` initContainers (it provides the `bao` CLI). Pinned: `latest` is not
 # reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
@@ -20,7 +20,7 @@ openbaoTokenSecret: openbao
 anthropic:
   credentialType: api-key
 
-caissaImage: ghcr.io/miegjorn/caissa:latest
+caissaImage: ghcr.io/miegjorn/caissa:sha-943f276
 imagePullSecrets:
   - name: ghcr-creds
 # caissa listen is implemented — Guilhem is alive (event listener, ~0 idle cost).
@@ -68,7 +68,8 @@ githubSync:
   # Repos to poll. Empty = all miegjorn/* component repos (default in caissa sync).
   repos: []
   # Token stored in a k8s secret named 'github-sync' (key: token).
-  # Create with: kubectl create secret generic github-sync --from-literal=token=<PAT> -n agents
+  # Create with (bash; a literal would put the PAT in kubectl's command line):
+  #   read -rs PAT; kubectl create secret generic github-sync --from-file=token=<(printf '%s' "$PAT") -n agents; unset PAT
   # Omit for unauthenticated polling (60 req/h limit — sufficient for default interval).
 resources:
   requests:

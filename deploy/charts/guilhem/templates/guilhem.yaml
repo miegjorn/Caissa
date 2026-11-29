@@ -373,7 +373,8 @@ spec:
         # the same github-sync secret the sidecar below already depends on.
         - name: sre-watchdog
           image: {{ .Values.caissaImage }}
-          imagePullPolicy: Always
+          {{- /* IfNotPresent only for a :sha-<short> or @sha256: reference (immutable in practice); :latest, :main or an untagged image must keep pulling. */}}
+          imagePullPolicy: {{ if or (contains ":sha-" .Values.caissaImage) (contains "@sha256:" .Values.caissaImage) }}IfNotPresent{{ else }}Always{{ end }}
           command: ["caissa", "watch"]
           env:
             - name: FARGA_URL
@@ -416,7 +417,8 @@ spec:
         # Requires GITHUB_TOKEN (read:org + repo scope) to avoid the 60 req/h unauthenticated limit.
         - name: github-sync
           image: {{ .Values.caissaImage }}
-          imagePullPolicy: Always
+          {{- /* IfNotPresent only for a :sha-<short> or @sha256: reference (immutable in practice); :latest, :main or an untagged image must keep pulling. */}}
+          imagePullPolicy: {{ if or (contains ":sha-" .Values.caissaImage) (contains "@sha256:" .Values.caissaImage) }}IfNotPresent{{ else }}Always{{ end }}
           command: ["caissa", "sync"]
           env:
             - name: NERVI_MCP_URL

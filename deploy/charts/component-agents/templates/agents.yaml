@@ -1,4 +1,10 @@
 {{- if not (has .Values.anthropic.credentialType (list "api-key" "oauth")) }}{{ fail "anthropic.credentialType must be api-key or oauth" }}{{ end }}
+{{- if not .Values.openbaoJobsTokenSecret }}
+{{- fail "openbaoJobsTokenSecret must not be empty (it names the Secret the issue-sync/ingest CronJobs read their OpenBao token from)" }}
+{{- end }}
+{{- if and .Values.openbaoTokenPerComponent (eq .Values.openbaoJobsTokenSecret "openbao") }}
+{{- fail "openbaoTokenPerComponent=true needs openbaoJobsTokenSecret set to the scoped jobs token (e.g. openbao-token-jobs): with the default `openbao` the issue-sync/ingest CronJobs would keep using the ROOT token" }}
+{{- end }}
 {{- range .Values.agents }}
 ---
 # ── {{ .name }} component agent ──────────────────────────────────────────────
@@ -50,7 +56,14 @@ spec:
               export GITLAB_TOKEN='$GL'
               export GITLAB_PAT_TOKEN='$GL'
               EOF
+              {{- if $.Values.openbaoTokenPerComponent }}
+              bao kv get -field=value secret/occitan/matrix/{{ .name }}-password > /tmp/matrix-password 2>/tmp/matrix-password.err || {
+                echo "fetch-tokens: cannot read secret/occitan/matrix/{{ .name }}-password with this agent's token (denied or missing): $(head -c 200 /tmp/matrix-password.err)" >&2
+                echo -n "" > /tmp/matrix-password
+              }
+              {{- else }}
               bao kv get -field=value secret/occitan/matrix/{{ .name }}-password > /tmp/matrix-password 2>/dev/null || echo -n "" > /tmp/matrix-password
+              {{- end }}
               cat >> /creds/tokens.env <<EOF
               export MATRIX_PASSWORD='$(cat /tmp/matrix-password)'
               EOF
@@ -59,7 +72,8 @@ spec:
             - name: BAO_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ $.Values.openbaoTokenSecret }}
+                  {{- /* One token per component (openbao-token-agent-<name>) when openbaoTokenPerComponent is on; else the shared one. */}}
+                  name: {{ if $.Values.openbaoTokenPerComponent }}openbao-token-agent-{{ .name }}{{ else }}{{ $.Values.openbaoTokenSecret }}{{ end }}
                   key: token
           volumeMounts:
             - name: creds

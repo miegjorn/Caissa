@@ -98,17 +98,21 @@ if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"
 step "OpenBao entrypoint behaviour (fake bao, offline): key on stdin, failed unseal fails the container (Caissa#91)"
 if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint test" >&2; fail=1; fi
 
-step "no --from-literal in scripts or install docs (a literal puts the value in kubectl's command line; Caissa#91)"
-hits="$(grep -rnE --include='*.sh' --include='*.md' -e '--from-literal' scripts docs/install.md | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh' || true)"
-if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
+step "no secret-in-argv patterns anywhere in scripts, docs, charts or workflows (Caissa#91/#125)"
+# scripts/check-secrets-argv.py joins backslash continuations and scans scripts/ docs/ deploy/ .github/ (see its docstring for the exemptions).
+if python3 -I scripts/check-secrets-argv.py; then echo "ok: no --from-literal, --password/--auth-token/--token, -hmac/-macopt key, curl -u/-H credential or shell tracing"; else echo "FAIL: a secret-in-argv pattern was found (above)" >&2; fail=1; fi
+step "the secret-in-argv guard itself catches its fixtures (self-test)"
+if ! scripts/test-check-secrets-argv.sh; then echo "FAIL: check-secrets-argv self-test" >&2; fail=1; fi
 
 step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
 ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"
 if [ -z "$ep" ]; then echo "FAIL: could not extract the OpenBao entrypoint from the render" >&2; fail=1
 else
   # Comment lines are ignored. Any `operator unseal` invocation, or a sys/unseal write that is not fed by key=-, is a leak.
-  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#')"
-  if printf '%s\n' "$code" | grep -qE 'operator[[:space:]]+unseal'; then echo "FAIL: entrypoint uses 'bao operator unseal' (key in argv)" >&2; fail=1; fi
+  # Backslash-newline continuations are joined first, so `bao operator \<newline> unseal KEY` cannot hide on a second line.
+  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#' | sed -e ':a' -e '/\\$/N; s/\\\n[[:space:]]*/ /; ta')"
+  # any `operator ... unseal` (flags or `--` in between included), and any `unseal` subcommand not via sys/unseal key=-
+  if printf '%s\n' "$code" | grep -qE 'operator[^;|&]*unseal'; then echo "FAIL: entrypoint uses 'bao operator ... unseal' (key in argv)" >&2; fail=1; fi
   if printf '%s\n' "$code" | grep -E 'sys/unseal' | grep -vqE 'key=-'; then echo "FAIL: entrypoint writes sys/unseal without key=- (key in argv)" >&2; fail=1; fi
   if ! printf '%s\n' "$code" | grep -qE 'sys/unseal key=-'; then echo "FAIL: entrypoint no longer unseals via 'sys/unseal key=-'" >&2; fail=1; fi
   # Whatever follows `bao write sys/unseal` (minus the `< "$UNSEAL_FILE"` redirect) must not expand a variable or substitution.
@@ -210,6 +214,63 @@ for dep in postgresql synapse; do
 done
 [ "$cs_fail" -eq 0 ] || fail=1
 
+step "pin-caissa-image.sh pins every use of the caissa image to sha-<short> (Caissa#121)"
+pin_fail=0
+pt="$(mktemp -d)"; cp -r deploy "$pt/"; scripts/pin-caissa-image.sh abcdef1234567 "$pt" >/dev/null
+for c in guilhem occitan dispatcher; do
+  set -- ; [ "$c" = occitan ] && set -- --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true
+  rendered="$(helm template ci "$pt/deploy/charts/$c" "$@")"
+  if grep -E 'ghcr.io/miegjorn/caissa(:latest|"?$)' <<<"$rendered" | grep -q .; then echo "FAIL: $c still renders a floating caissa image after pinning" >&2; pin_fail=1
+  else echo "ok: $c renders no floating caissa image after pinning"; fi
+  grep -q 'caissa:sha-abcdef1' <<<"$rendered" && echo "ok: $c uses caissa:sha-abcdef1" || { echo "FAIL: $c does not use the pinned tag" >&2; pin_fail=1; }
+done
+helm template ci "$pt/deploy/charts/occitan" | grep -E 'caissa' | grep -E 'image:' | grep -vq 'sha-abcdef1' && { echo "FAIL: a caissa image in the occitan chart is not pinned" >&2; pin_fail=1; } || true
+for pair in "guilhem:IfNotPresent" "dispatcher:IfNotPresent"; do
+  c="${pair%%:*}"; want="${pair##*:}"
+  pol="$(helm template ci "$pt/deploy/charts/$c" | awk '/caissa:sha-abcdef1/{f=1} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
+  [ "$pol" = "$want " ] && echo "ok: pinned $c image uses $want" || { echo "FAIL: pinned $c pull policy is '[$pol]'" >&2; pin_fail=1; }
+done
+# only an immutable-looking reference gets IfNotPresent: an untagged image or :main keeps pulling
+for ref in "ghcr.io/miegjorn/caissa" "ghcr.io/miegjorn/caissa:main"; do
+  pol="$(helm template ci deploy/charts/guilhem --set "caissaImage=$ref" | awk -v r="image: $ref" '$0 ~ /^ *image: /{f=($0 ~ ("^ *" r "$"))} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
+  [ "$pol" = "Always " ] && echo "ok: '$ref' keeps pullPolicy Always" || { echo "FAIL: '$ref' pull policy is '[$pol]', want Always" >&2; pin_fail=1; }
+done
+# a renamed or removed key must break the pin script loudly, and the check must be per block (removing fargaWriteToken.imageTag must NOT
+# be satisfied by tickPoller.imageTag being pinned)
+for mut in "caissaImage:x:deploy/charts/guilhem/values.yaml:s/^caissaImage:/caissaImageX:/" \
+           "tickPoller.imageTag:x:deploy/charts/occitan/values.yaml:/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
+           "fargaWriteToken.imageTag:x:deploy/charts/occitan/values.yaml:/^fargaWriteToken:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
+           "matrixBootstrap.image:x:deploy/charts/occitan/values.yaml:/^matrixBootstrap:/,/^[a-zA-Z]/ s/^  image: ghcr.io/  imageX: ghcr.io/" \
+           "dispatcher.tag:x:deploy/charts/dispatcher/values.yaml:s/^  tag:/  tagX:/"; do
+  IFS=: read -r _n _k file expr <<<"$mut"
+  rm -rf "$pt/bad"; mkdir -p "$pt/bad"; cp -r deploy "$pt/bad/"
+  sed -E "$expr" "$pt/bad/$file" > "$pt/bad/x" && cat "$pt/bad/x" > "$pt/bad/$file"
+  scripts/pin-caissa-image.sh abcdef1234567 "$pt/bad" >/dev/null 2>&1 && { echo "FAIL: the pin script accepted a missing value ($_n)" >&2; pin_fail=1; } || echo "ok: the pin script fails when $_n cannot be found"
+done
+rm -rf "$pt"
+[ "$pin_fail" -eq 0 ] || fail=1
+
+step "per-component agent tokens (Caissa#117): off by default, one Secret per agent when on, a renewal CronJob per listed component"
+pc_fail=0
+pc="$(helm template ci deploy/charts/component-agents --set openbaoTokenPerComponent=true --set openbaoJobsTokenSecret=openbao-token-jobs | bao_secret_names | sort -u | tr '\n' ' ')"
+case "$pc" in *"openbao-token-agent-nervi "*"openbao-token-agent-gardian "*|*"openbao-token-agent-gardian "*"openbao-token-agent-nervi "*) echo "ok: per-component mode: each agent reads openbao-token-agent-<name>" ;; *) echo "FAIL: per-component Secrets are '[$pc]'" >&2; pc_fail=1 ;; esac
+case "$pc" in *"openbao "*|*"openbao-token-agents "*) echo "FAIL: per-component mode (with the jobs token set) still references the root or the shared agents Secret: [$pc]" >&2; pc_fail=1 ;; *) echo "ok: per-component mode references no shared token" ;; esac
+rc_n="$(helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set 'openbaoTokens.renew.components={nervi,farga}' | grep -c '^  name: openbao-token-renew-agent-')"
+[ "$rc_n" -eq 2 ] && echo "ok: a renewal CronJob per listed component" || { echo "FAIL: expected 2 per-component renewal CronJobs, found $rc_n" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/component-agents --set openbaoTokenPerComponent=true 2>&1 || true)"
+grep -q 'needs openbaoJobsTokenSecret' <<<"$out" && echo "ok: per-component mode with the default (root) jobs token fails the render" || { echo "FAIL: per-component + root jobs token renders" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/occitan --set 'openbaoTokens.renew.components={nervi}' 2>&1 || true)"
+grep -q 'nothing would renew' <<<"$out" && echo "ok: renew.components without openbaoTokens.enabled fails the render" || { echo "FAIL: renew.components with the flag off renders" >&2; pc_fail=1; }
+helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set 'openbaoTokens.renew.components={nervi,nervi}' | grep -c '^  name: openbao-token-renew-agent-' | grep -qx 1 && echo "ok: duplicate components render one CronJob" || { echo "FAIL: duplicate components not deduped" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set openbaoTokens.renew.enabled=false --set 'openbaoTokens.renew.components={nervi}' 2>&1 || true)"
+grep -q 'nothing would renew' <<<"$out" && echo "ok: renew.components with renew.enabled=false fails the render" || { echo "FAIL: renew.components with renew.enabled=false renders" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/component-agents --set openbaoJobsTokenSecret= 2>&1 || true)"
+grep -q 'must not be empty' <<<"$out" && echo "ok: an empty openbaoJobsTokenSecret fails the render" || { echo "FAIL: an empty openbaoJobsTokenSecret renders" >&2; pc_fail=1; }
+[ "$pc_fail" -eq 0 ] || fail=1
+
+step "seed-secret.sh: --field patches one field and keeps the others; put replaces (stubbed kubectl/bao, offline)"
+if ! scripts/test-seed-secret.sh; then echo "FAIL: seed-secret test" >&2; fail=1; fi
+
 step "element.homeserverBaseUrl: defaults to synapse.publicBaseurl, override changes only Element's base_url (Caissa#139)"
 el_fail=0
 bu() { grep -m1 '"base_url"' | sed -E 's/.*"base_url": *"([^"]*)".*/\1/'; }
@@ -220,6 +281,9 @@ o="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http
 s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | grep -c 'public_baseurl: "http://occitane.guilhem:8008"\|public_baseurl: http://occitane.guilhem:8008')"
 [ "$s2" -ge 1 ] && echo "ok: Synapse's public_baseurl is untouched by the override" || { echo "FAIL: Synapse public_baseurl changed or not found" >&2; el_fail=1; }
 [ "$el_fail" -eq 0 ] || fail=1
+
+step "ci-pin-images.sh: retry redoes all edits, an older build cannot overwrite a newer pin (local bare repo, offline)"
+if ! scripts/test-ci-pin-images.sh; then echo "FAIL: ci-pin-images test" >&2; fail=1; fi
 
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e

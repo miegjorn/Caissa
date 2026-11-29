@@ -5,6 +5,8 @@
 # nothing under _gardian/tokens, nothing under sys/):
 #   guilhem  (ns agents)         gitlab, synapse-admin-token, github-app-{id,installation-id,private-key}, matrix/guilhem-password
 #   agents   (ns agents)         gitlab, github-app-{id,installation-id,private-key}, matrix/<component>-password   [component agent Deployments]
+#   agent-<component> (ns agents) gitlab, github-app-*, and ONLY matrix/<component>-password   [one token per component agent; created with
+#                                --per-component or --only agent-<component>; replaces the shared `agents` token for the Deployments]
 #   jobs     (ns agents)         gitlab, github-app-{id,installation-id,private-key}                              [dispatched Jobs, issue-sync/ingest CronJobs]
 #   minter   (ns occitan-system) gardian-root-token, gardian-api-key                                                 [Farga write-token minter]
 # For each group it writes the policy, creates an ORPHAN PERIODIC token with ONLY that policy (`-no-default-policy`; renew-self is
@@ -19,18 +21,19 @@
 #     discarded: a permission error fails the script (a not-yet-seeded path is reported as inconclusive, not as a pass).
 # Tokens only travel on stdin (first line); nothing secret is in a command line, and no secret is printed.
 #
-# Usage: scripts/setup-openbao-consumer-tokens.sh [--dry-run] [--only guilhem|agents|jobs|minter] [--mount secret] [--org occitan]
+# Usage: scripts/setup-openbao-consumer-tokens.sh [--dry-run] [--per-component] [--only guilhem|agents|jobs|minter|agent-<component>] [--mount secret] [--org occitan]
 #        [--period 768h] [--ns-openbao occitan-system] [--components "gardian fondament ..."]
 #   --dry-run  print the plan and the generated policies; touch nothing
 # Runbook: docs/runbooks/openbao-consumer-tokens.md
 set -euo pipefail
 
-MOUNT=secret; ORG=occitan; PERIOD=768h; OB_NS=occitan-system; ONLY=""; DRY=0
+MOUNT=secret; ORG=occitan; PERIOD=768h; OB_NS=occitan-system; ONLY=""; DRY=0; PER_COMPONENT=0
 COMPONENTS="gardian fondament farga amassada cor caissa charradissa nervi"
-usage() { sed -n '2,25p' "$0"; }
+usage() { sed -n '2,27p' "$0"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
+    --per-component) PER_COMPONENT=1; shift ;;
     --only) ONLY="$2"; shift 2 ;;
     --mount) MOUNT="$2"; shift 2 ;;
     --org) ORG="$2"; shift 2 ;;
@@ -45,7 +48,8 @@ done
 for v in "MOUNT=$MOUNT" "ORG=$ORG" "PERIOD=$PERIOD" "OB_NS=$OB_NS"; do
   [[ "${v#*=}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid ${v%%=*} value (allowed: A-Za-z0-9._-)" >&2; exit 1; }
 done
-for c in $COMPONENTS; do [[ "$c" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid component name in --components (allowed: A-Za-z0-9._-)" >&2; exit 1; }; done
+# lowercase names only, no trailing dash: OpenBao lowercases policy names, so a mixed-case name would make `revoke_previous` miss its policy
+for c in $COMPONENTS; do [[ "$c" =~ ^[a-z]([a-z0-9-]*[a-z0-9])?$ ]] || { echo "error: invalid component name in --components (allowed: lowercase letters, digits and -, starting with a letter, not ending with -)" >&2; exit 1; }; done
 [[ -z "$ONLY" || "$ONLY" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid --only value" >&2; exit 1; }
 
 GITHUB_APP="github-app-id github-app-installation-id github-app-private-key"
@@ -54,6 +58,9 @@ group_paths() { # <group> -> secret paths relative to <org>/, one per line
     guilhem) for p in gitlab synapse-admin-token $GITHUB_APP matrix/guilhem-password; do echo "$p"; done ;;
     agents)  for p in gitlab $GITHUB_APP; do echo "$p"; done; for c in $COMPONENTS; do echo "matrix/$c-password"; done ;;
     jobs)    for p in gitlab $GITHUB_APP; do echo "$p"; done ;;
+    agent-*) # one component agent: gitlab, github-app and ONLY its own Matrix password (Caissa#117)
+             local c="${1#agent-}"; case " $COMPONENTS " in *" $c "*) ;; *) echo "unknown component '$c' for group $1" >&2; return 1 ;; esac
+             for p in gitlab $GITHUB_APP "matrix/$c-password"; do echo "$p"; done ;;
     minter)  for p in gardian-root-token gardian-api-key; do echo "$p"; done ;;
     *) echo "unknown group $1" >&2; return 1 ;;
   esac
@@ -68,7 +75,15 @@ render_policy() { # <group>
   done < <(group_paths "$1")
 }
 
-ALL_GROUPS="guilhem agents jobs minter"; GROUPS_TO_DO="$ALL_GROUPS"; [[ -n "$ONLY" ]] && GROUPS_TO_DO="$ONLY"
+BASE_GROUPS="guilhem agents jobs minter"; COMPONENT_GROUPS=""; for c in $COMPONENTS; do COMPONENT_GROUPS="$COMPONENT_GROUPS agent-$c"; done
+# every group is compared against the others' paths for the sibling-denial checks. By default the four base groups are created;
+# --per-component creates ONLY the agent-* groups instead; --only names exactly one group.
+ALL_GROUPS="$BASE_GROUPS$COMPONENT_GROUPS"; GROUPS_TO_DO="$BASE_GROUPS"
+# --per-component creates ONLY the per-agent tokens. It does not re-mint the shared `agents` token (it must stay retirable) and it does not
+# touch guilhem, jobs or minter either: re-minting those would revoke the previous token while a running Guilhem or dispatcher still holds it.
+[[ "$PER_COMPONENT" -eq 1 ]] && GROUPS_TO_DO="${COMPONENT_GROUPS# }"
+[[ -n "$ONLY" ]] && GROUPS_TO_DO="$ONLY"
+[[ -n "${GROUPS_TO_DO// /}" ]] || { echo "error: no groups to create (--per-component with an empty --components list?)" >&2; exit 1; }
 for g in $GROUPS_TO_DO; do group_paths "$g" >/dev/null || exit 1; done
 
 if [[ "$DRY" -eq 1 ]]; then
@@ -172,7 +187,7 @@ for g in $GROUPS_TO_DO; do
 
   # The init containers run `bao kv get -field=value <path>`: prove the scoped token works with that exact command. Output is
   # discarded (never printed); a permission error fails, a missing (unseeded) secret is only inconclusive.
-  probe="$(group_paths "$g" | head -1)"
+  probe="$(group_paths "$g" | head -1)"; case "$g" in agent-*) probe="matrix/${g#agent-}-password" ;; esac   # an agent probes ITS OWN Matrix path
   err="$(printf '%s\n' "$NEW_TOKEN" | bao_as "bao kv get -field=value $MOUNT/$ORG/$probe >/dev/null 2>/tmp/kvget.err; rc=\$?; cat /tmp/kvget.err | tr -d '\\n' | cut -c1-200; rm -f /tmp/kvget.err; exit \$rc")" && kvrc=0 || kvrc=$?
   if [[ "$kvrc" -eq 0 ]]; then echo "   ok: 'bao kv get -field=value $MOUNT/$ORG/$probe' works with the scoped token (output discarded)"
   elif grep -qiE 'permission denied|403' <<<"$err"; then abort_g "[$g] 'bao kv get' is denied for a path the policy should allow: $err"

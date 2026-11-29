@@ -16,7 +16,7 @@ Guilhem, the component agents, the dispatched Jobs and the Farga minter all read
 | `minter` | `openbao-token-minter` (occitan-system) | gardian-root-token, gardian-api-key |
 
 No wildcards, no `_gardian`, no `sys`, no list/delete. Tokens are created with `-no-default-policy`; `auth/token/renew-self`
-is granted explicitly. The 8 component agents still share one `agents` token (per-component tokens are a follow-up).
+is granted explicitly. By default the 8 component agents share one `agents` token; per-component tokens (below) replace it.
 
 ## What this does NOT do
 - It is not verified against a real OpenBao by CI. Tests use stubs; the script's built-in checks are the real test.
@@ -44,3 +44,32 @@ is granted explicitly. The 8 component agents still share one `agents` token (pe
 ## Rollback
 Set `openbaoTokens.enabled: false` and the `openbaoTokenSecret` values back to `openbao` (the defaults); restart.
 Revoke tokens with `bao token revoke -accessor <accessor>`; delete the `openbao-token-*` Secrets.
+
+## Per-component agent tokens (Caissa#117)
+The `agents` group gives every component agent Deployment the same token, which can read all eight Matrix passwords. To give each
+agent only its own (do the main rollout above first, up to step 5):
+1. `scripts/setup-openbao-consumer-tokens.sh --per-component` (or `--only agent-<component>`): one token per component, policy
+   `consumer-agent-<component>-read` (gitlab, github-app-* and ONLY `matrix/<component>-password`), Secret `openbao-token-agent-<component>`
+   in `agents`. The sibling checks deny every other component's password. `--per-component` creates **only** the `agent-*` tokens: it does not re-mint the shared `agents` token (so it can be retired) and does
+   not touch `guilhem`, `jobs` or `minter` (re-minting them would revoke a token a running Guilhem or dispatcher still holds).
+2. In the component-agents chart set `openbaoTokenPerComponent: true` **and** `openbaoJobsTokenSecret: openbao-token-jobs` (the render fails
+   with the default `openbao`: the issue-sync/ingest CronJobs would otherwise keep the ROOT token). The Deployments' `fetch-tokens` then read their
+   own Secret; a denied or missing own-path read now logs a clear error instead of silently yielding an empty Matrix password.
+3. In the occitan chart list the components in `openbaoTokens.renew.components` (needs `openbaoTokens.enabled: true`, which also switches the
+   Farga minter to `openbao-token-minter`; the render fails if components are listed with it off, because nothing would renew the tokens and
+   they would lapse after 768h).
+4. Restart the agents and verify each one (the main runbook's step 5: its own password readable, a sibling's 403).
+5. Retire the shared token: set `openbaoTokens.renew.groups.agents: false`, revoke its accessor (`bao token revoke -accessor $(kubectl get secret
+   openbao-token-agents -n agents -o jsonpath='{.data.accessor}' | base64 -d)`, from the OpenBao pod as root), delete the Secret
+   `openbao-token-agents` and the policy `consumer-agents-read`.
+6. Only then proceed to the main runbook's step 6 (stop copying the root token into `agents`).
+
+### Rolling back per-component tokens
+Set `openbaoTokenPerComponent: false` (and keep or revert `openbaoJobsTokenSecret`), clear `openbaoTokens.renew.components`, restart the agents,
+then delete the `openbao-token-agent-*` Secrets, revoke their accessors and delete the `consumer-agent-*-read` policies. Re-create the shared
+`agents` token first (`setup-openbao-consumer-tokens.sh --only agents`) if you retired it.
+
+### Note on who can reach these Secrets
+The `guilhem` ServiceAccount can patch Deployments in `agents` (pre-existing), so a compromised Guilhem can reach any token Secret in that
+namespace by patching a Deployment to mount it. Per-component tokens limit what a single compromised *agent* can read; they do not
+protect against that path.
