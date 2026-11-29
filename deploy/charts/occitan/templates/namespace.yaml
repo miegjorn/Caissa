@@ -4,6 +4,7 @@ metadata:
   name: occitan-system
   annotations:
     argocd.argoproj.io/sync-wave: "-3"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false   # data/namespace survives an app delete or prune (Caissa#130)
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
 ---
@@ -13,5 +14,6 @@ metadata:
   name: agents
   annotations:
     argocd.argoproj.io/sync-wave: "-3"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false   # data/namespace survives an app delete or prune (Caissa#130)
   labels:
     {{- include "occitan.labels" . | nindent 4 }}

@@ -4,6 +4,7 @@ metadata:
   name: farga-data
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false   # data/namespace survives an app delete or prune (Caissa#130)
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
