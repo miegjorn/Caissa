@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# CI step (Caissa#121): pin the chart image tags to the commit whose images were just pushed, commit, and push to main with a bounded retry.
+#
+#   scripts/ci-pin-images.sh <full-commit-sha>        run from the root of a checkout of main (full history: fetch-depth 0)
+#
+# - Guilhem sandbox image tags (`caissa-sandbox:guilhem-sha-*`) and the `caissa` image pins (scripts/pin-caissa-image.sh) are applied INSIDE the
+#   retry loop: after a lost push race the working tree is reset to origin/main and everything is redone, so no edit is dropped.
+# - Ordering guard: if main already pins a commit that is a DESCENDANT of this one, a slower, older build must not overwrite it; the step
+#   exits 0 without changing anything.
+# - Test hook: PIN_REMOTE (default origin) and PIN_BRANCH (default main) let a test point it at a local bare repository.
+set -euo pipefail
+FULL="${1:?usage: ci-pin-images.sh <full-commit-sha>}"
+[[ "$FULL" =~ ^[0-9a-f]{40}$ ]] || { echo "error: '$FULL' is not a full commit sha" >&2; exit 1; }
+SHA="$(printf '%s' "$FULL" | cut -c1-7)"
+REMOTE="${PIN_REMOTE:-origin}"; BRANCH="${PIN_BRANCH:-main}"
+# This script does `git reset --hard` and pushes to main: it is for the CI checkout only. In a developer clone it would destroy local work.
+[[ "${GITHUB_ACTIONS:-}" == "true" || "${PIN_ALLOW_RESET:-}" == "1" ]] || { echo "error: refusing to run outside GitHub Actions (it hard-resets the checkout); set PIN_ALLOW_RESET=1 if you really mean it" >&2; exit 1; }
+# The ordering guard needs history: fail closed rather than silently turning it off.
+[[ "$(git rev-parse --is-shallow-repository)" == "false" ]] || { echo "error: shallow clone: the ordering guard needs full history (checkout fetch-depth: 0)" >&2; exit 1; }
+FILES=(deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml deploy/charts/occitan/values.yaml deploy/charts/dispatcher/values.yaml)
+
+apply_pins() {
+  local f
+  for f in deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml; do
+    sed -E "s|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-.*|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA|" "$f" > "$f.tmp" && cat "$f.tmp" > "$f"; rm -f "$f.tmp"
+  done
+  bash scripts/pin-caissa-image.sh "$SHA" >/dev/null
+}
+
+# Is the commit currently pinned on main a descendant of ours? (then we are the older build and must not overwrite it)
+newer_pin_exists() {
+  local cur
+  cur="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: sha-([0-9a-f]{7,40}).*/\1/p' deploy/charts/occitan/values.yaml | head -1)"
+  [[ -n "$cur" && "$cur" != "$SHA" ]] || return 1
+  git cat-file -e "$cur^{commit}" 2>/dev/null || return 1
+  git merge-base --is-ancestor "$FULL" "$cur"
+}
+
+git config user.name "caissa-ci" >/dev/null 2>&1 || true
+git config user.email "ci@miegjorn.dev" >/dev/null 2>&1 || true
+for attempt in 1 2 3 4 5; do
+  git fetch -q "$REMOTE" "$BRANCH"
+  git reset -q --hard "$REMOTE/$BRANCH"
+  # Only a commit that is already part of main may be pinned (a build from a feature branch, e.g. workflow_dispatch, must never reach main).
+  git merge-base --is-ancestor "$FULL" "$REMOTE/$BRANCH" || { echo "error: $FULL is not an ancestor of $REMOTE/$BRANCH; refusing to pin it" >&2; exit 1; }
+  if newer_pin_exists; then echo "main already pins a newer commit than $SHA; leaving it alone"; exit 0; fi
+  apply_pins
+  git add "${FILES[@]}"
+  if git diff --staged --quiet; then echo "nothing to change (already pinned to $SHA)"; exit 0; fi
+  git commit -q -m "chore(ci): update guilhem and caissa images to sha-$SHA [skip ci]"
+  if git push -q "$REMOTE" "HEAD:$BRANCH"; then echo "pinned the images to sha-$SHA (attempt $attempt)"; exit 0; fi
+  echo "push failed (attempt $attempt): main moved; resetting to $REMOTE/$BRANCH and redoing the edits" >&2
+  sleep $((attempt * 2))
+done
+echo "could not push the image pin after 5 attempts" >&2; exit 1

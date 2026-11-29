@@ -58,7 +58,7 @@ spec:
       containers:
         - name: dispatcher
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          imagePullPolicy: {{ default (ternary "IfNotPresent" "Always" (hasPrefix "sha-" .Values.image.tag)) .Values.image.pullPolicy }}
           command: ["caissa", "dispatch", "--port", "{{ .Values.port }}"]
           ports:
             - name: mcp
