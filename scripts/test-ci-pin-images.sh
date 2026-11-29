@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC="$(pwd)"
+export PIN_ALLOW_RESET=1   # the script refuses to hard-reset a checkout outside GitHub Actions; the test uses throwaway clones
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 git init -q --bare -b main "$T/remote.git"
@@ -41,4 +42,17 @@ before="$(git -C "$T/remote.git" rev-parse main)"
 work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 )
 [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "re-running the same build changes nothing" || bad "re-run changed main"
 bash scripts/ci-pin-images.sh notasha >/dev/null 2>&1 && bad "a non-sha argument was accepted" || ok "a non-sha argument is refused"
+
+# 4) a commit that is NOT on main (a feature-branch run) must never be pinned or pushed
+work; ( cd "$T/w" && git checkout -q -b feature && echo f > ff && git add ff && git commit -q -m feat && git rev-parse HEAD > "$T/cf" )
+before="$(git -C "$T/remote.git" rev-parse main)"
+( cd "$T/w" && bash scripts/ci-pin-images.sh "$(cat "$T/cf")" >"$T/out" 2>&1 ) && bad "a commit that is not on main was pinned" || { grep -q 'not an ancestor' "$T/out" && [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "a commit that is not an ancestor of main is refused and main is untouched"; } || bad "non-ancestor handling: $(cat "$T/out")"
+
+# 5) in a developer clone (no GITHUB_ACTIONS, no PIN_ALLOW_RESET) it refuses and leaves local work alone
+work; ( cd "$T/w" && echo dirty >> f1 && env -u PIN_ALLOW_RESET -u GITHUB_ACTIONS bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 ) && bad "ran outside CI without PIN_ALLOW_RESET" || { grep -q 'refusing to run outside GitHub Actions' "$T/out" && grep -q dirty "$T/w/f1" && ok "outside CI it refuses and does not touch local work"; } || bad "dev-clone guard: $(cat "$T/out")"
+( cd "$T/w" && git checkout -q f1 && GITHUB_ACTIONS=true env -u PIN_ALLOW_RESET bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 ) && ok "GITHUB_ACTIONS=true is accepted" || bad "GITHUB_ACTIONS=true refused: $(cat "$T/out")"
+
+# 6) a shallow clone fails closed (the ordering guard needs history)
+rm -rf "$T/ws"; git clone -q --depth 1 "file://$T/remote.git" "$T/ws" 2>/dev/null
+( cd "$T/ws" && bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 ) && bad "a shallow clone was accepted" || { grep -q 'shallow clone' "$T/out" && ok "a shallow clone fails closed"; } || bad "shallow handling: $(cat "$T/out")"
 [ "$fail" -eq 0 ] && echo "ci-pin-images test: all good" || { echo "ci-pin-images test: FAILED" >&2; exit 1; }

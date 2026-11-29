@@ -13,6 +13,10 @@ FULL="${1:?usage: ci-pin-images.sh <full-commit-sha>}"
 [[ "$FULL" =~ ^[0-9a-f]{40}$ ]] || { echo "error: '$FULL' is not a full commit sha" >&2; exit 1; }
 SHA="$(printf '%s' "$FULL" | cut -c1-7)"
 REMOTE="${PIN_REMOTE:-origin}"; BRANCH="${PIN_BRANCH:-main}"
+# This script does `git reset --hard` and pushes to main: it is for the CI checkout only. In a developer clone it would destroy local work.
+[[ "${GITHUB_ACTIONS:-}" == "true" || "${PIN_ALLOW_RESET:-}" == "1" ]] || { echo "error: refusing to run outside GitHub Actions (it hard-resets the checkout); set PIN_ALLOW_RESET=1 if you really mean it" >&2; exit 1; }
+# The ordering guard needs history: fail closed rather than silently turning it off.
+[[ "$(git rev-parse --is-shallow-repository)" == "false" ]] || { echo "error: shallow clone: the ordering guard needs full history (checkout fetch-depth: 0)" >&2; exit 1; }
 FILES=(deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml deploy/charts/occitan/values.yaml deploy/charts/dispatcher/values.yaml)
 
 apply_pins() {
@@ -37,6 +41,8 @@ git config user.email "ci@miegjorn.dev" >/dev/null 2>&1 || true
 for attempt in 1 2 3 4 5; do
   git fetch -q "$REMOTE" "$BRANCH"
   git reset -q --hard "$REMOTE/$BRANCH"
+  # Only a commit that is already part of main may be pinned (a build from a feature branch, e.g. workflow_dispatch, must never reach main).
+  git merge-base --is-ancestor "$FULL" "$REMOTE/$BRANCH" || { echo "error: $FULL is not an ancestor of $REMOTE/$BRANCH; refusing to pin it" >&2; exit 1; }
   if newer_pin_exists; then echo "main already pins a newer commit than $SHA; leaving it alone"; exit 0; fi
   apply_pins
   git add "${FILES[@]}"

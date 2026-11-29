@@ -47,21 +47,25 @@ jobs:
           repository: miegjorn/Amassada
           path: amassada-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
       - uses: actions/checkout@v4
         with:
           repository: miegjorn/Fondament
           path: fondament-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
       - uses: actions/checkout@v4
         with:
           repository: miegjorn/Corrier
           path: corrier-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
       - uses: actions/checkout@v4
         with:
           repository: miegjorn/nervi
           path: nervi-src
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
 
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -98,11 +102,8 @@ jobs:
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
-    # serialise the jobs that commit chart pins to main (a later build must not overtake an earlier one mid-push)
-    concurrency:
-      # PR runs get their own group so they never replace a pending main-push pin job; main pushes share one group and queue (not cancel)
-      group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.run_id) || 'chart-image-pin' }}
-      cancel-in-progress: false
+    # No `concurrency` group on purpose: GitHub replaces a PENDING job in a group, so an older late job could cancel the newest. Ordering and
+    # push races are handled by scripts/ci-pin-images.sh (ancestry guard + bounded retry).
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
@@ -131,6 +132,7 @@ jobs:
         with:
           repository: miegjorn/Fondament
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: Fondament
 
@@ -138,6 +140,7 @@ jobs:
         with:
           repository: miegjorn/Amassada
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: Amassada
 
@@ -145,6 +148,7 @@ jobs:
         with:
           repository: miegjorn/Corrier
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: Corrier
 
@@ -152,6 +156,7 @@ jobs:
         with:
           repository: miegjorn/nervi
           token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
           ref: main
           path: nervi
 
@@ -183,7 +188,10 @@ jobs:
           docker push ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
 
       - name: Update guilhem and caissa chart image tags
-        if: github.event_name != 'pull_request'
+        # main only: a workflow_dispatch on another branch must never push a pin to main
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          PIN_SHA: ${{ github.sha }}
         # All the logic (edits inside a bounded push-retry loop, and a guard so an older build cannot overwrite a newer pin) is in
         # scripts/ci-pin-images.sh, which helm-check exercises against a local bare repository.
-        run: bash scripts/ci-pin-images.sh "${{ github.sha }}"
+        run: bash scripts/ci-pin-images.sh "$PIN_SHA"
