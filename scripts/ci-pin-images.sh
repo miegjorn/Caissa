@@ -3,7 +3,7 @@
 #
 #   scripts/ci-pin-images.sh <full-commit-sha>        run from the root of a checkout of main (full history: fetch-depth 0)
 #
-# - Guilhem sandbox image tags (`caissa-sandbox:guilhem-sha-*`) and the `caissa` image pins (scripts/pin-caissa-image.sh) are applied INSIDE the
+# - Guilhem sandbox image tags (`caissa-sandbox:guilhem-sha-*`: guilhem, component-agents, dispatcher `agentImage`; each pin is verified) and the `caissa` image pins (scripts/pin-caissa-image.sh) are applied INSIDE the
 #   retry loop: after a lost push race the working tree is reset to origin/main and everything is redone, so no edit is dropped.
 # - Ordering guard: if main already pins a commit that is a DESCENDANT of this one, a slower, older build must not overwrite it; the step
 #   exits 0 without changing anything.
@@ -19,11 +19,19 @@ REMOTE="${PIN_REMOTE:-origin}"; BRANCH="${PIN_BRANCH:-main}"
 [[ "$(git rev-parse --is-shallow-repository)" == "false" ]] || { echo "error: shallow clone: the ordering guard needs full history (checkout fetch-depth: 0)" >&2; exit 1; }
 FILES=(deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml deploy/charts/occitan/values.yaml deploy/charts/dispatcher/values.yaml)
 
+# Pin one `caissa-sandbox:guilhem-sha-*` reference and VERIFY it: exactly one line `<key><image>:guilhem-sha-<SHA>` must exist afterwards, so a renamed or
+# removed key fails the step loudly instead of silently staying on an old sha (Caissa#144).
+sandbox_pin() { # <file> <key, e.g. "image: ">
+  local f="$1" key="$2" img="ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-"
+  sed -E "s|^(${key})${img}[0-9a-f]+|\\1${img}${SHA}|" "$f" > "$f.tmp" && cat "$f.tmp" > "$f"; rm -f "$f.tmp"
+  [[ "$(grep -cE "^${key}${img}${SHA}([^0-9a-f]|\$)" "$f")" -eq 1 ]] \
+    || { echo "error: $f: no line '${key}${img}<sha>' was found to pin (renamed or removed key?)" >&2; return 1; }
+}
+
 apply_pins() {
-  local f
-  for f in deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml; do
-    sed -E "s|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-.*|image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA|" "$f" > "$f.tmp" && cat "$f.tmp" > "$f"; rm -f "$f.tmp"
-  done
+  sandbox_pin deploy/charts/guilhem/values.yaml "image: "
+  sandbox_pin deploy/charts/component-agents/values.yaml "image: "
+  sandbox_pin deploy/charts/dispatcher/values.yaml "agentImage: "      # the dispatched Jobs' agent image (was never pinned by CI)
   bash scripts/pin-caissa-image.sh "$SHA" >/dev/null
 }
 
