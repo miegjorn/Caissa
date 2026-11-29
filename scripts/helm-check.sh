@@ -309,17 +309,51 @@ else echo "FAIL: a YAML file under .github does not parse: $(printf '%s' "$out" 
 rm -rf "$yd"
 [ "$yml_fail" -eq 0 ] || fail=1
 
-step "build-guilhem: single writer of the guilhem image (Caissa#172)"
+step "guilhem image pipeline: single writer, ordered, never overwrites a tag (Caissa#172)"
 bg_fail=0
-bw=.github/workflows/build.yml
-# The dispatch path is deliberately NOT live: it needs a design decision first (docs/runbooks/guilhem-image-pipeline.md). Fail if it appears by accident.
-grep -qE '^  repository_dispatch:' "$bw" && { echo "FAIL: build.yml has a repository_dispatch trigger; the dispatch path needs the agreed design first (Caissa#172)" >&2; bg_fail=1; } || echo "ok: build.yml has no repository_dispatch trigger yet (push path only)"
-grep -q "'caissa-core/\*\*'" "$bw" && echo "ok: caissa-core changes trigger the build" || { echo "FAIL: build.yml path filters lack caissa-core/**" >&2; bg_fail=1; }
+bw=.github/workflows/build.yml; dw=.github/workflows/build-guilhem-dispatch.yml
+# Assertions read the workflows WITHOUT comments, so a comment cannot satisfy a check.
+wfcode() { sed -E 's/^[[:space:]]*#.*$//; s/[[:space:]]+#[[:space:]].*$//' "$1"; }
+# one step's text: from its `- name: <name>` line up to the next step
+wfstep() { wfcode "$1" | awk -v n="$2" '$0 == "      - name: " n {f=1; print; next} f&&/^      - /{exit} f'; }
+need() { # <label> <file-or-text description> <command...>: runs the command, fails the step if it fails
+  local label="$1"; shift
+  if "$@" >/dev/null 2>&1; then echo "ok: $label"; else echo "FAIL: $label" >&2; bg_fail=1; fi
+}
+bcode="$(wfcode "$bw")"; dcode="$(wfcode "$dw")"
+# no workflow may have a repository_dispatch trigger yet (the Fondament sender is agreed separately)
+if grep -lE '^\s*repository_dispatch:' .github/workflows/*.yml >/dev/null 2>&1; then echo "FAIL: a workflow has a repository_dispatch trigger: $(grep -lE '^\s*repository_dispatch:' .github/workflows/*.yml | tr '\n' ' ') (Caissa#172: the sender is not agreed yet)" >&2; bg_fail=1
+else echo "ok: no workflow has a repository_dispatch trigger yet"; fi
+need "build.yml path filters include caissa-core/**" grep -q "'caissa-core/\*\*'" <<<"$bcode"
+# build.yml: one WORKFLOW-level group for main (never cancelled); the build-guilhem job has no group of its own
+need "build.yml serializes main at workflow level (group build-caissa-main, cancel-in-progress false)" bash -c 'grep -q "^concurrency:" <<<"$1" && grep -qF "group: \${{ github.ref == '"'"'refs/heads/main'"'"' && '"'"'build-caissa-main'"'"' || format('"'"'build-caissa-{0}'"'"', github.run_id) }}" <<<"$1" && grep -q "^  cancel-in-progress: false" <<<"$1"' _ "$bcode"
+need "the build-guilhem job has no job-level concurrency group (arrival order would be build-finish order)" bash -c '! awk "/^  build-guilhem:/{f=1;next} f&&/^  [a-z]/{exit} f" <<<"$1" | grep -q "concurrency:"' _ "$bcode"
+tagstep="$(wfstep "$bw" 'Compute the image tag')"; exstep="$(wfstep "$bw" 'Does the image tag already exist?')"
+bnp="$(wfstep "$bw" 'Build guilhem sandbox image')"; bpr="$(wfstep "$bw" 'Build guilhem sandbox image (pull request, :latest base)')"
+pushstep="$(wfstep "$bw" 'Tag and push')"; pinstep="$(wfstep "$bw" 'Update guilhem and caissa chart image tags')"
+need "build.yml derives the tag with scripts/guilhem-tag.sh" grep -q 'bash scripts/guilhem-tag.sh "$(git rev-parse HEAD)" ../Fondament' <<<"$tagstep"
+need "build.yml checks whether the tag exists (scripts/image-tag-exists.sh), non-PR only" bash -c 'grep -q "image-tag-exists.sh" <<<"$1" && grep -qF "if: github.event_name != '"'"'pull_request'"'"'" <<<"$1"' _ "$exstep"
+need "the non-PR build uses the pushed caissa image and is skipped when the tag exists" bash -c 'grep -qF -- "--caissa-image \"ghcr.io/miegjorn/caissa:sha-\${CAISSA7}\"" <<<"$1" && grep -qF "if: github.event_name != '"'"'pull_request'"'"' && steps.exists.outputs.exists != '"'"'true'"'"'" <<<"$1"' _ "$bnp"
+need "the :latest build runs on pull requests ONLY (otherwise both builds run and the pinned base is lost)" bash -c 'grep -qF "if: github.event_name == '"'"'pull_request'"'"'" <<<"$1" && ! grep -q -- "--caissa-image" <<<"$1"' _ "$bpr"
+need "build.yml pushes the tag only when it does not exist yet" bash -c 'grep -q "docker push ghcr.io/miegjorn/caissa-sandbox:\$TAG" <<<"$1" && grep -qF "steps.exists.outputs.exists != '"'"'true'"'"'" <<<"$1" && grep -qF "github.event_name != '"'"'pull_request'"'"'" <<<"$1"' _ "$pushstep"
+need "build.yml pins on main with the caissa and fondament shas from the one derivation" bash -c 'grep -qF "ci-pin-images.sh \"\$PIN_SHA\" \"\$PIN_FONDAMENT\"" <<<"$1" && grep -q "steps.tag.outputs.caissa" <<<"$1" && grep -q "steps.tag.outputs.fondament" <<<"$1" && grep -qF "github.ref == '"'"'refs/heads/main'"'"'" <<<"$1"' _ "$pinstep"
+# build-guilhem-dispatch.yml
+dtrig="$(awk '/^on:/{f=1;next} f&&/^[a-z]/{exit} f' <<<"$dcode" | grep -E '^  [a-z_]+:' | tr -d ' :\n')"
+need "the dispatch workflow triggers on workflow_dispatch only (got '$dtrig')" test "$dtrig" = "workflow_dispatch"
+need "the dispatch workflow has its own group, and non-main runs get a group of their own" bash -c 'grep -qF "group: \${{ github.ref == '"'"'refs/heads/main'"'"' && '"'"'build-guilhem-dispatch'"'"' || format('"'"'build-guilhem-dispatch-{0}'"'"', github.run_id) }}" <<<"$1" && grep -q "cancel-in-progress: false" <<<"$1" && ! grep -q "build-caissa-main" <<<"$1"' _ "$dcode"
+need "the dispatch workflow runs on main only, with a timeout, and read-only GITHUB_TOKEN permissions" bash -c 'grep -qF "if: github.ref == '"'"'refs/heads/main'"'"'" <<<"$1" && grep -q "timeout-minutes:" <<<"$1" && [ "$(awk "/^permissions:/{f=1;next} f&&/^[a-z]/{exit} f" <<<"$1" | grep -vc "^\s*$")" = 1 ] && awk "/^permissions:/{f=1;next} f&&/^[a-z]/{exit} f" <<<"$1" | grep -qx "  contents: read"' _ "$dcode"
+need "the dispatch workflow reads the base with guilhem-dispatch-base.sh from the pinned tag (not main's HEAD)" bash -c 'grep -q "guilhem-dispatch-base.sh\" deploy/charts/occitan/values.yaml" <<<"$1"' _ "$dcode"
+need "the dispatch workflow takes its scripts from main (copies in RUNNER_TEMP) and never runs bash scripts/ from the base checkout" bash -c 'grep -q "cp scripts/ci-pin-images.sh scripts/guilhem-tag.sh scripts/guilhem-dispatch-base.sh scripts/image-tag-exists.sh" <<<"$1" && ! grep -qE "bash \"?scripts/" <<<"$1"' _ "$dcode"
+need "the dispatch workflow builds from the base commit on the deployed caissa image" bash -c 'grep -q "git checkout --detach \"\$BASE\"" <<<"$1" && grep -qF -- "--caissa-image \"ghcr.io/miegjorn/caissa:sha-\${BASE7}\"" <<<"$1"' _ "$dcode"
+need "the dispatch workflow derives the tag with the shared script and never overwrites an existing tag" bash -c 'grep -q "pipeline/guilhem-tag.sh\" \"\$BASE\" ../Fondament" <<<"$1" && grep -q "pipeline/image-tag-exists.sh" <<<"$1" && grep -qF "steps.exists.outputs.exists != '"'"'true'"'"'" <<<"$1"' _ "$dcode"
+dbuild="$(wfstep "$dw" 'Build the guilhem sandbox image on the deployed caissa binary')"; dpush="$(wfstep "$dw" 'Tag and push')"
+need "the dispatch workflow's build step is skipped when the tag exists" grep -qF "if: steps.exists.outputs.exists != 'true'" <<<"$dbuild"
+need "the dispatch workflow's PUSH step is skipped when the tag exists (never overwrite a tag)" bash -c 'grep -qF "if: steps.exists.outputs.exists != '"'"'true'"'"'" <<<"$1" && grep -q "docker push ghcr.io/miegjorn/caissa-sandbox:\$TAG" <<<"$1"' _ "$dpush"
+need "the dispatch workflow pushes the image only when absent, then pins ONLY the guilhem image" bash -c 'grep -q "docker push ghcr.io/miegjorn/caissa-sandbox:\$TAG" <<<"$1" && grep -qF -- "--guilhem-only \"\$BASE\" \"\$FONDAMENT\"" <<<"$1"' _ "$dcode"
+need "the dispatch workflow reads no event payload or input" bash -c '! grep -qE "client_payload|github\.event\.inputs|inputs\." <<<"$1"' _ "$dcode"
+need "every checkout in the dispatch workflow is explicit about ref: main (5), siblings do not persist credentials (4), Caissa has full history" bash -c '[ "$(grep -c "ref: main" <<<"$1")" -ge 5 ] && [ "$(grep -c "persist-credentials: false" <<<"$1")" -ge 4 ] && grep -q "fetch-depth: 0" <<<"$1"' _ "$dcode"
+for sc in ci-pin-images guilhem-tag guilhem-dispatch-base image-tag-exists; do [ -x "scripts/$sc.sh" ] || { echo "FAIL: scripts/$sc.sh is missing or not executable" >&2; bg_fail=1; }; done
 scripts/test-build-guilhem-tag.sh || bg_fail=1
-bgj="$(awk '/^  build-guilhem:/{f=1;next} f&&/^  [a-z]/{exit} f' "$bw")"
-{ grep -q "group: build-guilhem-\${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}" <<<"$bgj" && grep -q 'cancel-in-progress: false' <<<"$bgj"; } \
-  && echo "ok: build-guilhem is serialized for main (one group); anything not on main gets its own group; never cancelled" || { echo "FAIL: build-guilhem lacks the serializing concurrency group" >&2; bg_fail=1; }
-grep -q 'guilhem-sha-${C7}-${F7}' "$bw" && grep -q 'ci-pin-images.sh "$PIN_SHA" "$PIN_FONDAMENT"' "$bw" && echo "ok: the image tag records both commits and the pin step passes both" || { echo "FAIL: build.yml does not tag/pin with <caissa7>-<fondament7>" >&2; bg_fail=1; }
 [ "$bg_fail" -eq 0 ] || fail=1
 
 step "pin-image composite action: ordered, race-safe pin (Caissa#163)"

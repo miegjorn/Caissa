@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # CI step (Caissa#121): pin the chart image tags to the commit whose images were just pushed, commit, and push to main with a bounded retry.
 #
-#   scripts/ci-pin-images.sh <full-caissa-sha> [<fondament-sha>]   run from the root of a checkout of main (full history: fetch-depth 0)
+#   scripts/ci-pin-images.sh [--guilhem-only] <full-caissa-sha> [<fondament-sha>]   run from the root of a checkout of main (full history: fetch-depth 0)
+#
+#   --guilhem-only (the Fondament-change rebuild, Caissa#172): pin ONLY the three guilhem sandbox tags; the `caissa` image pins
+#   (tickPoller, fargaWriteToken, matrixBootstrap, guilhem.caissaImage, dispatcher image) are NOT touched, so nothing but Guilhem and what
+#   shares its image rolls. The caissa sha is then the BASE the image was built from and must still be the pinned caissa image (see below);
+#   the Fondament sha is required.
 #
 #   With the optional Fondament sha (full or at least 7 characters) the guilhem sandbox tag is `guilhem-sha-<caissa7>-<fondament7>`:
 #   a Fondament-only change then yields a NEW tag, so the pin changes and Guilhem rolls (Caissa#172). Without it the tag is
@@ -13,7 +18,10 @@
 #   exits 0 without changing anything.
 # - Test hook: PIN_REMOTE (default origin) and PIN_BRANCH (default main) let a test point it at a local bare repository.
 set -euo pipefail
-FULL="${1:?usage: ci-pin-images.sh <full-caissa-sha> [<fondament-sha>]}"
+GUILHEM_ONLY=0
+if [[ "${1:-}" == "--guilhem-only" ]]; then GUILHEM_ONLY=1; shift; fi
+FULL="${1:?usage: ci-pin-images.sh [--guilhem-only] <full-caissa-sha> [<fondament-sha>]}"
+[[ "$GUILHEM_ONLY" -eq 0 || $# -ge 2 ]] || { echo "error: --guilhem-only needs the fondament sha as the second argument" >&2; exit 1; }
 FOND=""
 if [[ $# -ge 2 ]]; then   # an EMPTY second argument is an error, never "no Fondament sha" (it would pin a tag that was never pushed)
   [[ "$2" =~ ^[0-9a-f]{7,40}$ ]] || { echo "error: '$2' is not a (short or full) commit sha" >&2; exit 1; }
@@ -42,7 +50,21 @@ apply_pins() {
   sandbox_pin deploy/charts/guilhem/values.yaml "image: "
   sandbox_pin deploy/charts/component-agents/values.yaml "image: "
   sandbox_pin deploy/charts/dispatcher/values.yaml "agentImage: "      # the dispatched Jobs' agent image (was never pinned by CI)
-  bash scripts/pin-caissa-image.sh "$SHA" >/dev/null
+  [[ "$GUILHEM_ONLY" -eq 1 ]] || bash scripts/pin-caissa-image.sh "$SHA" >/dev/null
+}
+
+# --guilhem-only: the image was built FROM the caissa image pinned when the build started; if that pin has moved since, the base is stale (a
+# newer Caissa build is in flight or done and brings its own Fondament). Refuse loudly rather than pin an image whose base is no longer deployed.
+stale_base() {
+  local cur
+  cur="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: sha-([0-9a-f]{7,40}).*/\1/p' deploy/charts/occitan/values.yaml | head -1)"
+  [[ "$cur" == "$SHA" ]] && return 1
+  if [[ -z "$cur" ]]; then
+    echo "error: stale base check: tickPoller.imageTag is missing or is not a sha-<hex> value in deploy/charts/occitan/values.yaml (renamed key?); not pinning." >&2
+  else
+    echo "error: stale base: the build used caissa sha-$SHA but the pinned caissa image is now sha-$cur; not pinning. Re-run the rebuild (it will use the new base)." >&2
+  fi
+  return 0
 }
 
 # Is the commit currently pinned on main a descendant of ours? (then we are the older build and must not overwrite it)
@@ -61,11 +83,15 @@ for attempt in 1 2 3 4 5; do
   git reset -q --hard "$REMOTE/$BRANCH"
   # Only a commit that is already part of main may be pinned (a build from a feature branch, e.g. workflow_dispatch, must never reach main).
   git merge-base --is-ancestor "$FULL" "$REMOTE/$BRANCH" || { echo "error: $FULL is not an ancestor of $REMOTE/$BRANCH; refusing to pin it" >&2; exit 1; }
-  if newer_pin_exists; then echo "main already pins a newer commit than $SHA; leaving it alone"; exit 0; fi
+  if [[ "$GUILHEM_ONLY" -eq 1 ]]; then
+    if stale_base; then exit 1; fi
+  elif newer_pin_exists; then echo "main already pins a newer commit than $SHA; leaving it alone"; exit 0; fi
   apply_pins
   git add "${FILES[@]}"
   if git diff --staged --quiet; then echo "nothing to change (already pinned to $SHA)"; exit 0; fi
-  git commit -q -m "chore(ci): update guilhem and caissa images to sha-$SHA${FOND:+ (fondament $FOND)} [skip ci]"
+  if [[ "$GUILHEM_ONLY" -eq 1 ]]; then msg="chore(ci): update the guilhem image to sha-$SHA (fondament $FOND) [skip ci]"
+  else msg="chore(ci): update guilhem and caissa images to sha-$SHA${FOND:+ (fondament $FOND)} [skip ci]"; fi
+  git commit -q -m "$msg"
   if git push -q "$REMOTE" "HEAD:$BRANCH"; then echo "pinned the images to sha-$SHA (attempt $attempt)"; exit 0; fi
   echo "push failed (attempt $attempt): main moved; resetting to $REMOTE/$BRANCH and redoing the edits" >&2
   sleep $((attempt * 2))

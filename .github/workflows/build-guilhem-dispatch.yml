@@ -1,0 +1,137 @@
+name: Rebuild guilhem image (Fondament change)
+
+# Rebuilds and re-pins ONLY the guilhem sandbox image when Fondament's definitions changed without a Caissa push (Caissa#172).
+# The image is (the caissa binary that is DEPLOYED) + (Fondament main now): the base is the commit of the currently pinned caissa image
+# (`tickPoller.imageTag`), never main's HEAD (usually a bot pin commit with no image), and the build runs from that commit's sources so the
+# Dockerfile and the binary agree. Only the three guilhem pins move; the caissa image pins (dispatcher, tick poller, minters) do not, so nothing
+# else rolls. If the pinned caissa image moves while this builds, the pin step refuses ("stale base"); re-run.
+#
+# TRIGGER: workflow_dispatch only, to prove a real run first. The Fondament sender (repository_dispatch) is added later with its own review;
+# scripts/helm-check.sh fails if a repository_dispatch trigger appears in any workflow before then. This workflow reads NO event payload.
+on:
+  workflow_dispatch:
+
+# The job's GITHUB_TOKEN needs nothing beyond reading this repository: the pushes use MIEGJORN_CI_TOKEN.
+permissions:
+  contents: read
+
+# Serialized on its own (never shared with build.yml's group): this build's content is "pinned caissa + Fondament main at START", so GitHub
+# replacing a pending run with a newer one loses nothing. A run from another branch is skipped by the job `if` below, but it would still ENTER a
+# static group and could replace a pending main run, so anything not on main gets a group of its own. cancel-in-progress stays false.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'build-guilhem-dispatch' || format('build-guilhem-dispatch-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  rebuild-guilhem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # main only: a manual run from another branch must never push a pin to main
+    if: github.ref == 'refs/heads/main'
+    defaults:
+      run:
+        working-directory: Caissa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          path: Caissa
+          ref: main
+          fetch-depth: 0   # the pin step orders by ancestry and the base commit may be older than main
+
+      # The scripts are taken from main NOW and run from copies: the build below checks out OLDER sources (which may not have them), and the
+      # pin step resets the working tree to origin/main, which must not rewrite a script while bash is reading it.
+      - name: Keep main's scripts and read the base
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pipeline"
+          cp scripts/ci-pin-images.sh scripts/guilhem-tag.sh scripts/guilhem-dispatch-base.sh scripts/image-tag-exists.sh "$RUNNER_TEMP/pipeline/"
+          bash "$RUNNER_TEMP/pipeline/guilhem-dispatch-base.sh" deploy/charts/occitan/values.yaml
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/Fondament
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false   # read-only sibling; the pin step must not be able to push with this token
+          ref: main
+          path: Fondament
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/Amassada
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false
+          ref: main
+          path: Amassada
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/Corrier
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false
+          ref: main
+          path: Corrier
+
+      - uses: actions/checkout@v4
+        with:
+          repository: miegjorn/nervi
+          token: ${{ secrets.MIEGJORN_CI_TOKEN }}
+          persist-credentials: false
+          ref: main
+          path: nervi
+
+      # Build from the base commit's sources, so the Dockerfile, the staged files and the caissa binary (FROM caissa:sha-<base7>) agree.
+      - name: Check out the base commit
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: git checkout --detach "$BASE"
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.MIEGJORN_CI_TOKEN }}
+
+      # ONE derivation shared with build.yml. The base (the pinned caissa image's commit) is the caissa part of the tag.
+      - name: Compute the image tag
+        id: tag
+        shell: bash
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: bash "$RUNNER_TEMP/pipeline/guilhem-tag.sh" "$BASE" ../Fondament
+
+      # The tag is mutable and the image is not reproducible: never overwrite an existing tag (re-running for the same base and Fondament
+      # would otherwise replace it with a different image while the pin diff is empty and nothing rolls). If it exists, go straight to the pin.
+      - name: Does the image tag already exist?
+        id: exists
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: bash "$RUNNER_TEMP/pipeline/image-tag-exists.sh" "ghcr.io/miegjorn/caissa-sandbox:${TAG}"
+
+      - name: Build the guilhem sandbox image on the deployed caissa binary
+        if: steps.exists.outputs.exists != 'true'
+        env:
+          BASE7: ${{ steps.base.outputs.base7 }}
+        run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament --caissa-image "ghcr.io/miegjorn/caissa:sha-${BASE7}"
+
+      - name: Tag and push
+        if: steps.exists.outputs.exists != 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:$TAG
+          docker push ghcr.io/miegjorn/caissa-sandbox:$TAG
+
+      - name: Pin ONLY the guilhem image
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+          FONDAMENT: ${{ steps.tag.outputs.fondament }}
+        run: bash "$RUNNER_TEMP/pipeline/ci-pin-images.sh" --guilhem-only "$BASE" "$FONDAMENT"
