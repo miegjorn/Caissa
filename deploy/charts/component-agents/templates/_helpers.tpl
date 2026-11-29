@@ -29,3 +29,13 @@ data:
     network = "none"
     memory_limit = "2g"
 {{- end }}
+{{- /* Deterministic stagger: shift the (numeric) minute field of a cron schedule by agent index x step, modulo 60, so the agents do not all start in the same minute. A non-numeric minute (a step, a wildcard or a list) is left as is. */ -}}
+{{- define "component-agents.schedule" -}}
+{{- $f := splitList " " .schedule -}}
+{{- $m := index $f 0 -}}
+{{- if and .stagger.enabled (regexMatch "^[0-9]+$" $m) -}}
+{{- join " " (concat (list (toString (mod (add (int $m) (mul (int .idx) (int .stagger.stepMinutes))) 60))) (rest $f)) -}}
+{{- else -}}
+{{- .schedule -}}
+{{- end -}}
+{{- end }}

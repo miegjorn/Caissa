@@ -10,6 +10,7 @@ agentImage: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-a7cef5b
 agentsNamespace: agents
 
 # Secret (key `token`) holding the OpenBao token that dispatched agent Jobs' `fetch-tokens` initContainer uses.
+# UNHARDENED DEFAULT: `openbao` is the ROOT token, so every dispatched Job holds it (see docs/runbooks/agent-tier-bringup.md).
 # Default `openbao` is the ROOT token (legacy). Set `openbao-token-jobs` (gitlab + github-app only, no Matrix passwords), the scoped read-only token created by
 # scripts/setup-openbao-consumer-tokens.sh (Caissa#86); it must exist in the agents namespace. Runbook:
 # docs/runbooks/openbao-consumer-tokens.md

@@ -326,6 +326,21 @@ print("\n".join(bad)); sys.exit(1 if bad else 0)
 done
 [ "$sw_fail" -eq 0 ] || fail=1
 
+step "component-agents CronJobs: staggered schedules, suspend knob, no runtime apt (Caissa#150)"
+ca_fail=0
+ca="$(helm template ci deploy/charts/component-agents)"
+grep -q 'apt-get' <<<"$ca" && { echo "FAIL: a component-agents CronJob runs apt-get at runtime" >&2; ca_fail=1; } || echo "ok: no apt-get in any rendered component-agents CronJob"
+for kind in ingest issue-sync scan; do
+  n="$(grep -A12 "name: [a-z]*-$kind\$" <<<"$ca" | grep -c '^  schedule:')"
+  d="$(awk -v k="$kind" '/^kind: CronJob/{c=1} c&&/^  name: .*-/{ if ($0 ~ ("-" k "$")) f=1; else f=0 } f&&/^  schedule:/{print $2,$3,$4,$5,$6; f=0}' <<<"$ca" | sort -u | wc -l | tr -d ' ')"
+  [ "$d" -eq 8 ] && echo "ok: the 8 $kind CronJobs have 8 distinct schedules" || { echo "FAIL: $kind has $d distinct schedules, want 8" >&2; ca_fail=1; }
+done
+off="$(helm template ci deploy/charts/component-agents --set cronjobs.stagger.enabled=false | awk '/^kind: CronJob/{c=1} c&&/^  name: .*-scan$/{f=1} f&&/^  schedule:/{print; f=0}' | sort -u | wc -l | tr -d ' ')"
+[ "$off" -eq 1 ] && echo "ok: stagger.enabled=false gives every scan CronJob the same schedule" || { echo "FAIL: stagger off still differs ($off)" >&2; ca_fail=1; }
+sus="$(helm template ci deploy/charts/component-agents --set cronjobs.scan.suspend=true | awk '/^kind: CronJob/{c=1} c&&/^  name: .*-/{n=$2} /^  suspend: true/{print n}' | sort -u | tr '\n' ' ')"
+case "$sus" in *"-scan "*) [ "$(wc -w <<<"$sus")" -eq 8 ] && ! grep -q -- '-ingest\|-issue-sync' <<<"$sus" && echo "ok: cronjobs.scan.suspend=true suspends the 8 scan CronJobs only" || { echo "FAIL: suspend affects [$sus]" >&2; ca_fail=1; } ;; *) echo "FAIL: suspend knob did not suspend the scan jobs [$sus]" >&2; ca_fail=1 ;; esac
+[ "$ca_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)

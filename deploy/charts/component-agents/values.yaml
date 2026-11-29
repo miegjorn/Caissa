@@ -9,6 +9,8 @@ openbaoImage: openbao/openbao:2.3.1
 # token (legacy). Set it to the scoped, read-only token created by scripts/setup-openbao-consumer-tokens.sh
 # (Caissa#86): `openbao-token-agents` for this chart (and `openbao-token-guilhem` for the guilhem chart).
 # Runbook: docs/runbooks/openbao-consumer-tokens.md
+# UNHARDENED DEFAULT: with the default `openbao` Secret every pod using this value holds the ROOT OpenBao token (it can read and forge every secret,
+# including Gardian's token store). Switch to the scoped tokens before running the agent tier for real: docs/runbooks/agent-tier-bringup.md.
 openbaoTokenSecret: openbao
 
 # One scoped OpenBao token per component agent (Caissa#117): each agent Deployment's fetch-tokens initContainer reads
@@ -23,11 +25,29 @@ anthropic:
 
 # Same, for the issue-sync and ingest CronJobs: they only read gitlab and github-app, so they get the narrower
 # `openbao-token-jobs` (no Matrix passwords). Default `openbao` (root, legacy).
+# Same unhardened default for the issue-sync/ingest CronJobs (root token): set `openbao-token-jobs` (required when openbaoTokenPerComponent is true).
 openbaoJobsTokenSecret: openbao
 
-# Image for issue-sync CronJobs. Must have: gh, curl, sh.
-# ghcr.io/cli/cli never published Docker images — ubuntu:22.04 has gh in apt.
-issueSyncImage: ubuntu:22.04
+# Image for issue-sync CronJobs. Must have gh, curl, python3 and sh: the default (empty) is the agent sandbox image above, which has them, so no
+# package is installed at runtime (it used to `apt-get install` in ubuntu:22.04 in every agent at the same minute).
+issueSyncImage: ""
+
+# The three CronJobs per agent (`<name>-ingest`, `<name>-issue-sync`, `<name>-scan`). `suspend: true` pauses one kind for all agents (CronJob
+# `spec.suspend`). `schedule` is the base cron expression; with `stagger.enabled` the (numeric) MINUTE field is shifted by agent index x
+# `stepMinutes` (mod 60), so the 8 agents do not start in the same minute (default step 5 -> minutes 0, 5, ... 35).
+cronjobs:
+  stagger:
+    enabled: true
+    stepMinutes: 5
+  ingest:
+    suspend: false
+    schedule: "0 3 * * 0"
+  issueSync:
+    suspend: false
+    schedule: "0 6 * * *"
+  scan:
+    suspend: false
+    schedule: "0 2 * * 0"
 
 imagePullSecrets:
   - name: ghcr-creds
@@ -37,7 +57,9 @@ resources:
     cpu: 50m
     memory: 128Mi
   limits:
-    memory: 512Mi
+    # 768Mi: one Guilhem-class turn peaks around 386Mi measured, and 512Mi leaves little room for a long context. This is a cap, not a reservation
+    # (requests stay 128Mi); override it here if the host is short of RAM.
+    memory: 768Mi
 
 farga:
   url: "http://farga.occitan-system.svc.cluster.local:7500"
