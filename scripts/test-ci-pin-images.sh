@@ -17,7 +17,7 @@ fail=0; ok() { echo "ok:   $*"; }; bad() { echo "FAIL: $*" >&2; fail=1; }
 work() { rm -rf "$T/w"; git clone -q "$T/remote.git" "$T/w" 2>/dev/null; }
 val() { git -C "$T/remote.git" show main:"$1" 2>/dev/null; }
 tick() { val deploy/charts/occitan/values.yaml | sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: (sha-[0-9a-f]+).*/\1/p' | head -1; }
-sandbox() { val deploy/charts/guilhem/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+' | head -1; }
+sandbox() { val deploy/charts/guilhem/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1; }
 
 # 1) a lost push race: the first push is rejected by a pre-receive hook, the script redoes everything and succeeds
 cat > "$T/remote.git/hooks/pre-receive" <<HOOK
@@ -29,9 +29,9 @@ work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C1" >"$T/out" 2>&1 ) && rc=
 [ "$rc" -eq 0 ] && grep -q 'attempt 2' "$T/out" && ok "after a lost push the script retries and succeeds (attempt 2)" || { bad "race retry (rc=$rc)"; cat "$T/out" >&2; }
 want="sha-$(printf '%s' "$C1" | cut -c1-7)"
 [ "$(tick)" = "$want" ] && [ "$(sandbox)" = "guilhem-$want" ] && ok "both the caissa pin and the guilhem sandbox pin carry this build's sha after the retry"
-agent="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+).*/\1/p')"
+agent="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?).*/\1/p')"
 [ "$agent" = "guilhem-$want" ] && ok "the dispatcher agentImage is pinned too" || bad "dispatcher agentImage is '$agent', want guilhem-$want"
-ca="$(val deploy/charts/component-agents/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+' | head -1)"
+ca="$(val deploy/charts/component-agents/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1)"
 [ "$ca" = "guilhem-$want" ] && ok "the component-agents sandbox image is pinned" || bad "component-agents image is '$ca'" || bad "pins after retry: tick=$(tick) sandbox=$(sandbox) want=$want"
 rm -f "$T/remote.git/hooks/pre-receive"
 
@@ -46,6 +46,65 @@ before="$(git -C "$T/remote.git" rev-parse main)"
 work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 )
 [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "re-running the same build changes nothing" || bad "re-run changed main"
 bash scripts/ci-pin-images.sh notasha >/dev/null 2>&1 && bad "a non-sha argument was accepted" || ok "a non-sha argument is refused"
+
+# 3a) the combined tag (Caissa#172): a Fondament sha adds `-<fondament7>` to every guilhem sandbox pin, a Fondament-only change
+#     (same Caissa commit) yields a NEW tag, and the ordering guard still looks at the Caissa part only
+F1="aaaaaaa1111111111111111111111111111111aa"; F2="bbbbbbb2222222222222222222222222222222bb"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F1" >"$T/out" 2>&1 ) || { bad "pin with a fondament sha failed"; cat "$T/out" >&2; }
+c7="$(printf '%s' "$C2" | cut -c1-7)"
+for f in guilhem component-agents; do
+  v="$(val deploy/charts/$f/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1)"
+  [ "$v" = "guilhem-sha-$c7-aaaaaaa" ] && ok "$f carries the combined tag guilhem-sha-<caissa7>-<fondament7>" || bad "$f tag is '$v'"
+done
+v="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?).*/\1/p')"
+[ "$v" = "guilhem-sha-$c7-aaaaaaa" ] && ok "the dispatcher agentImage carries the combined tag" || bad "agentImage is '$v'"
+[ "$(tick)" = "sha-$c7" ] && ok "the caissa image pin is the Caissa sha only" || bad "tick pin is $(tick)"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F2" >"$T/out" 2>&1 ) || { bad "a Fondament-only change failed"; cat "$T/out" >&2; }
+[ "$(sandbox)" = "guilhem-sha-$c7-bbbbbbb" ] && ok "a Fondament-only change (same Caissa commit) gives a NEW tag, so the pin changes" || bad "fondament-only: $(sandbox)"
+before="$(git -C "$T/remote.git" rev-parse main)"; work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F2" >"$T/out" 2>&1 )
+[ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "re-running the same Caissa+Fondament build changes nothing" || bad "same combined build changed main"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C1" "$F1" >"$T/out" 2>&1 )
+[ "$(sandbox)" = "guilhem-sha-$c7-bbbbbbb" ] && grep -q 'newer commit' "$T/out" && ok "an OLDER Caissa build with another Fondament sha does not overwrite the newer pin" || bad "older caissa with fondament: $(sandbox) $(cat "$T/out")"
+( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "notasha" >/dev/null 2>&1 ) && bad "a bad fondament sha was accepted" || ok "a non-sha fondament argument is refused"
+
+# 3a3) argument edge cases (T2): an EMPTY second argument is an error (never "no fondament sha"), 7 and 8..39-character shas are
+#      shortened to 7, combined-to-plain without the second argument replaces the combined tag, and an OLDER Caissa commit carrying a NEWER
+#      Fondament sha is left alone on purpose (the Caissa ordering guard wins; the Fondament change rides the next Caissa build)
+before="$(git -C "$T/remote.git" rev-parse main)"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "" >"$T/out" 2>&1 ) && bad "an empty fondament argument was accepted" || { [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && grep -q 'not a (short or full) commit sha' "$T/out" && ok "an empty second argument is refused and nothing is pushed"; } || bad "empty fond arg: $(cat "$T/out")"
+for fa in "ddddddd" "dddddddeeeeeeee" "dddddddeeeeeeeeffffffffffffffffffffff"; do
+  work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$fa" >"$T/out" 2>&1 ) || { bad "fondament arg '$fa' failed: $(cat "$T/out")"; continue; }
+  [ "$(sandbox)" = "guilhem-sha-$c7-ddddddd" ] && ok "a ${#fa}-character fondament sha is shortened to 7" || bad "fond arg length ${#fa}: $(sandbox)"
+done
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 ) || bad "a run without the second argument failed"
+[ "$(sandbox)" = "guilhem-sha-$c7" ] && ok "without the second argument the combined tag is replaced by the plain Caissa tag" || bad "combined to plain: $(sandbox)"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F2" >/dev/null 2>&1 ); before="$(git -C "$T/remote.git" rev-parse main)"
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C1" "ffffff9" >"$T/out" 2>&1 )
+[ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && grep -q 'newer commit' "$T/out" && ok "an older Caissa commit with a newer Fondament sha is left alone (intended: the Caissa ordering guard wins)" || bad "older caissa + newer fondament: $(cat "$T/out")"
+
+# 3a4) transition (T4): three files in three DIFFERENT states, none a Caissa-pinned combined tag (Fondament's stopgap wrote a plain
+#      guilhem-sha-<fondament7>, the others are older plain/combined tags). Caissa's guard reads the caissa image pin, never these,
+#      so one run replaces all three (never stuck, never fail-closed)
+work; ( cd "$T/w" && sed -E 's/guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?/guilhem-sha-abbd15a/' deploy/charts/guilhem/values.yaml > g.n && mv g.n deploy/charts/guilhem/values.yaml \
+  && sed -E 's/guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?/guilhem-sha-9202462/' deploy/charts/component-agents/values.yaml > c.n && mv c.n deploy/charts/component-agents/values.yaml \
+  && sed -E 's/guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?/guilhem-sha-1234567-7654321/' deploy/charts/dispatcher/values.yaml > d.n && mv d.n deploy/charts/dispatcher/values.yaml \
+  && git add -A && git commit -q -m "mixed states" && git push -q origin HEAD:main )
+work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F1" >"$T/out" 2>&1 ) || { bad "pinning over mixed states failed: $(cat "$T/out")"; }
+for f in guilhem component-agents; do
+  v="$(val deploy/charts/$f/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?' | head -1)"
+  [ "$v" = "guilhem-sha-$c7-aaaaaaa" ] && ok "mixed-state $f is replaced by the combined tag" || bad "mixed-state $f is '$v'"
+done
+v="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+(-[0-9a-f]+)?).*/\1/p')"
+[ "$v" = "guilhem-sha-$c7-aaaaaaa" ] && ok "the mixed-state dispatcher agentImage is replaced by the combined tag" || bad "mixed-state agentImage is '$v'"
+
+# 3a5) (T3) a renamed key must still FAIL when a Fondament sha is given
+for spec in "deploy/charts/guilhem/values.yaml:s/^image:/imageX:/" "deploy/charts/component-agents/values.yaml:s/^image:/imageX:/" "deploy/charts/dispatcher/values.yaml:s/^agentImage:/agentImageX:/"; do
+  f="${spec%%:*}"; expr="${spec#*:}"
+  work; good="$(git -C "$T/remote.git" rev-parse main)"; ( cd "$T/w" && sed -E "$expr" "$f" > "$f.n" && mv "$f.n" "$f" && git add -A && git commit -q -m mutate && git push -q origin HEAD:main )
+  before="$(git -C "$T/remote.git" rev-parse main)"
+  ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" "$F2" >"$T/out" 2>&1 ) && bad "a missing pin key was accepted with a fondament sha ($f)" || { grep -q 'was found to pin' "$T/out" && [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "a renamed key in $f fails with a fondament sha too, nothing pushed"; } || bad "missing-key (fond) for $f: $(cat "$T/out")"
+  git -C "$T/remote.git" update-ref refs/heads/main "$good"
+done
 
 # 3b) a renamed key must FAIL the step (not silently stay on an old sha), and nothing is pushed
 for spec in "deploy/charts/guilhem/values.yaml:s/^image:/imageX:/" "deploy/charts/component-agents/values.yaml:s/^image:/imageX:/" "deploy/charts/dispatcher/values.yaml:s/^agentImage:/agentImageX:/"; do

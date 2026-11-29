@@ -7,6 +7,7 @@ on:
     paths:
       - 'src/**'
       - 'caissa-cli/**'
+      - 'caissa-core/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'Dockerfile'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'src/**'
       - 'caissa-cli/**'
+      - 'caissa-core/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'Dockerfile'
@@ -105,8 +107,13 @@ jobs:
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
-    # No `concurrency` group on purpose: GitHub replaces a PENDING job in a group, so an older late job could cancel the newest. Ordering and
-    # push races are handled by scripts/ci-pin-images.sh (ancestry guard + bounded retry).
+    # Runs on main are SERIALIZED (Caissa#172). Anything NOT on main (pull requests, a workflow_dispatch from a feature branch) gets a group
+    # of its own, so it can never delay or replace a pending main build whose pin would then be lost. cancel-in-progress stays false.
+    # (The job only starts after `build` finishes, so arrival order here is build-finish order; with the push path that is acceptable
+    # because the pin step's Caissa ancestry guard orders pins by commit, not by arrival.)
+    concurrency:
+      group: build-guilhem-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+      cancel-in-progress: false
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
@@ -183,18 +190,40 @@ jobs:
       - name: Build guilhem sandbox image
         run: cargo run --bin caissa -- build guilhem --fondament-path ../Fondament
 
+      # The tag records BOTH commits: guilhem-sha-<caissa7>-<fondament7>, so a build with a newer Fondament gets a new tag and the pin changes.
+      # ONE derivation feeds both the pushed tag and the pin (the pin step takes the same full shas), and both parts are validated:
+      # an empty Fondament part would otherwise push `guilhem-sha-<c7>-` and pin a tag that was never pushed. Tested by
+      # scripts/test-build-guilhem-tag.sh, which runs this very block.
+      - name: Compute the image tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          CAISSA="$(git rev-parse HEAD)"
+          FONDAMENT="$(git -C ../Fondament rev-parse HEAD)"
+          C7="${CAISSA:0:7}"; F7="${FONDAMENT:0:7}"
+          [[ "$C7" =~ ^[0-9a-f]{7}$ && "$F7" =~ ^[0-9a-f]{7}$ ]] || { echo "error: could not derive both commit shas (caissa='$C7' fondament='$F7')" >&2; exit 1; }
+          {
+            echo "tag=guilhem-sha-${C7}-${F7}"
+            echo "caissa=${CAISSA}"
+            echo "fondament=${FONDAMENT}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Tag and push
         if: github.event_name != 'pull_request'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          SHA=$(echo "${{ github.sha }}" | head -c7)
-          docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
-          docker push ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-$SHA
+          docker tag caissa-sandbox:guilhem ghcr.io/miegjorn/caissa-sandbox:$TAG
+          docker push ghcr.io/miegjorn/caissa-sandbox:$TAG
 
       - name: Update guilhem and caissa chart image tags
         # main only: a workflow_dispatch on another branch must never push a pin to main
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
-          PIN_SHA: ${{ github.sha }}
+          PIN_SHA: ${{ steps.tag.outputs.caissa }}
+          PIN_FONDAMENT: ${{ steps.tag.outputs.fondament }}
         # All the logic (edits inside a bounded push-retry loop, and a guard so an older build cannot overwrite a newer pin) is in
-        # scripts/ci-pin-images.sh, which helm-check exercises against a local bare repository.
-        run: bash scripts/ci-pin-images.sh "$PIN_SHA"
+        # scripts/ci-pin-images.sh, which helm-check exercises against a local bare repository. The guard looks at the Caissa
+        # commit only; the Fondament sha just makes the tag change when only Fondament did.
+        run: bash scripts/ci-pin-images.sh "$PIN_SHA" "$PIN_FONDAMENT"

@@ -309,6 +309,19 @@ else echo "FAIL: a YAML file under .github does not parse: $(printf '%s' "$out" 
 rm -rf "$yd"
 [ "$yml_fail" -eq 0 ] || fail=1
 
+step "build-guilhem: single writer of the guilhem image (Caissa#172)"
+bg_fail=0
+bw=.github/workflows/build.yml
+# The dispatch path is deliberately NOT live: it needs a design decision first (docs/runbooks/guilhem-image-pipeline.md). Fail if it appears by accident.
+grep -qE '^  repository_dispatch:' "$bw" && { echo "FAIL: build.yml has a repository_dispatch trigger; the dispatch path needs the agreed design first (Caissa#172)" >&2; bg_fail=1; } || echo "ok: build.yml has no repository_dispatch trigger yet (push path only)"
+grep -q "'caissa-core/\*\*'" "$bw" && echo "ok: caissa-core changes trigger the build" || { echo "FAIL: build.yml path filters lack caissa-core/**" >&2; bg_fail=1; }
+scripts/test-build-guilhem-tag.sh || bg_fail=1
+bgj="$(awk '/^  build-guilhem:/{f=1;next} f&&/^  [a-z]/{exit} f' "$bw")"
+{ grep -q "group: build-guilhem-\${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}" <<<"$bgj" && grep -q 'cancel-in-progress: false' <<<"$bgj"; } \
+  && echo "ok: build-guilhem is serialized for main (one group); anything not on main gets its own group; never cancelled" || { echo "FAIL: build-guilhem lacks the serializing concurrency group" >&2; bg_fail=1; }
+grep -q 'guilhem-sha-${C7}-${F7}' "$bw" && grep -q 'ci-pin-images.sh "$PIN_SHA" "$PIN_FONDAMENT"' "$bw" && echo "ok: the image tag records both commits and the pin step passes both" || { echo "FAIL: build.yml does not tag/pin with <caissa7>-<fondament7>" >&2; bg_fail=1; }
+[ "$bg_fail" -eq 0 ] || fail=1
+
 step "pin-image composite action: ordered, race-safe pin (Caissa#163)"
 if ! scripts/test-pin-image-action.sh; then echo "FAIL: pin-image action test" >&2; fail=1; fi
 

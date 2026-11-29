@@ -87,6 +87,11 @@ seed; work; before="$(head_)"; STUB_STATUS=ahead pin "$SHA_NEW" farga.imageTagX 
 work; STUB_STATUS=ahead pin "$SHA_NEW" sandbox.image farga PIN_VALUE_TEMPLATE='ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-%s' \
   && val | grep -qx '  image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-2222222' && ok "value-template pins a sha inside a longer value (sha read back for ordering)" || bad "template: $(cat "$T/out")"
 
+# 6b) a COMBINED current pin (`guilhem-sha-<caissa7>-<fondament7>`): the first hex run is the sha compared; the value is replaced whole
+seed; work; ( cd "$T/w" && sed -i 's#guilhem-sha-1111111#guilhem-sha-1111111-9999999#' deploy/values.yaml && git add -A && git commit -q -m combined && git push -q origin HEAD:main ); work; : > "$T/gh.log"
+STUB_STATUS=ahead pin "$SHA_NEW" sandbox.image farga PIN_VALUE_TEMPLATE='ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-%s' \
+  && val | grep -qx '  image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-2222222' && grep -q "compare/1111111...$SHA_NEW" "$T/gh.log" && ok "a combined current pin is compared on its FIRST sha and replaced whole" || bad "combined pin: $(cat "$T/out") $(cat "$T/gh.log")"
+
 # 7) a lost push race: the first push is rejected, the retry restarts from the remote's CURRENT main and succeeds
 seed
 cat > "$T/remote.git/hooks/pre-receive" <<HOOK
