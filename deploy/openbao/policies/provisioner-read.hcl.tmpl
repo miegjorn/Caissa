@@ -1,0 +1,11 @@
+# Read-only grant for the Charradissa provisioner (Caissa#105/#106, Gardian#12 C3): ONE exact path, no wildcard. Charradissa has no
+# OpenBao code yet (Charradissa#38); the only secret its provisioner is documented to need is the Synapse admin token (Caissa#107).
+# Add a path here only when a concrete read is introduced. Attached to the OpenBao Kubernetes-auth role(s) by
+# scripts/setup-openbao-kubernetes-auth.sh; mount and org are rendered from its --mount/--org.
+#
+# Deliberately NOT granted: any other secret, list (of the mount root or anywhere: no metadata path at all), create/update/delete,
+# anything under _gardian/tokens or sys/. Compare gardian-read.hcl.tmpl, which also lists the metadata path for Gardian.
+
+path "__MOUNT__/data/__ORG__/synapse-admin-token" {
+  capabilities = ["read"]
+}

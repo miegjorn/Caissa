@@ -41,7 +41,7 @@ auth available, with a read-only role for the Charradissa provisioner (exact pat
 
 ## Rollback (in this order)
 1. Revert any client that logs in with these roles (the C5 Charradissa wiring) so nothing depends on them.
-2. `bao policy delete provisioner-read` (and `gardian-token-store` / `gardian-read` only if nothing else uses them: Gardian may), as root.
+2. `bao policy delete provisioner-read`, as root. Do NOT delete `gardian-token-store` or `gardian-read`: this bootstrap never wrote them and Gardian's live token depends on them.
 3. `bao auth disable kubernetes` removes the method, its config and every role.
 4. Set `openbaoKubernetesAuth.enabled` back to `false`: the ClusterRoleBinding disappears and the OpenBao pod returns to the default ServiceAccount.
    That restarts it: confirm it comes back sealed-then-unsealed (`bao status` shows `Sealed false`) before declaring done.
@@ -50,4 +50,4 @@ auth available, with a read-only role for the Charradissa provisioner (exact pat
 - Offline tests use stubs: they prove the script's arguments, idempotence and token handling, not that OpenBao accepts them.
   Step 5 is the real test.
 - The `guilhem` role is only created when the policy `consumer-guilhem-read` exists (Caissa#86); the script will not give it a wider one.
-- Policy for the Gardian token store and the rest of C3 is Caissa#106.
+- Policies are versioned in `deploy/openbao/policies/*.hcl.tmpl` and only `provisioner-read` is written by the bootstrap (Gardian's own policies belong to `setup-gardian-token-store.sh --policies-only`). Switching Gardian's `BAO_TOKEN` to a scoped token is Caissa#87/#101.
