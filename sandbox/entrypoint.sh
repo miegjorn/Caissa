@@ -52,6 +52,15 @@ MODEL="${MODEL:-claude}"
 
 set -e
 
+# --- oauth-precedence begin (Caissa#124)
+# A Claude OAuth token (`claude setup-token`, sk-ant-oat...) must reach the CLI as CLAUDE_CODE_OAUTH_TOKEN. Claude Code prefers
+# ANTHROPIC_API_KEY when both are set and would send that value as x-api-key (401 for an OAuth token), so drop the API key when
+# the OAuth token is present, like caissa-cli's prefer_oauth_over_api_key does for its own `claude` children.
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  unset ANTHROPIC_API_KEY
+fi
+# --- oauth-precedence end
+
 FARGA_MCP_URL="${FARGA_MCP_URL:-http://farga.occitan-system.svc.cluster.local:7500/mcp}"
 DISPATCHER_MCP_URL="${DISPATCHER_MCP_URL:-http://dispatcher.agents.svc.cluster.local:9090/mcp}"
 FARGA_URL="${FARGA_URL:-http://farga.occitan-system.svc.cluster.local:7500}"
