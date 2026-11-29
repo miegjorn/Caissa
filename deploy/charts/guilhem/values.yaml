@@ -68,7 +68,8 @@ githubSync:
   # Repos to poll. Empty = all miegjorn/* component repos (default in caissa sync).
   repos: []
   # Token stored in a k8s secret named 'github-sync' (key: token).
-  # Create with: kubectl create secret generic github-sync --from-literal=token=<PAT> -n agents
+  # Create with (bash; a literal would put the PAT in kubectl's command line):
+  #   read -rs PAT; kubectl create secret generic github-sync --from-file=token=<(printf '%s' "$PAT") -n agents; unset PAT
   # Omit for unauthenticated polling (60 req/h limit — sufficient for default interval).
 resources:
   requests:

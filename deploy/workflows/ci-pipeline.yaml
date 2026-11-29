@@ -47,9 +47,9 @@ spec:
     - name: argocd-sync
       container:
         image: argoproj/argocd:latest
-        command: [argocd, app, sync, occitan, "--server", "argocd-server.argocd.svc.cluster.local", "--auth-token", "$(ARGOCD_TOKEN)", "--insecure"]
+        command: [argocd, app, sync, occitan, "--server", "argocd-server.argocd.svc.cluster.local", "--insecure"]  # token via env ARGOCD_AUTH_TOKEN, never argv
         env:
-          - name: ARGOCD_TOKEN
+          - name: ARGOCD_AUTH_TOKEN
             valueFrom:
               secretKeyRef:
                 name: argocd-ci-token
@@ -90,9 +90,9 @@ spec:
     - name: sync-agent
       container:
         image: argoproj/argocd:latest
-        command: [argocd, app, sync, guilhem, "--server", "argocd-server.argocd.svc.cluster.local", "--auth-token", "$(ARGOCD_TOKEN)", "--insecure"]
+        command: [argocd, app, sync, guilhem, "--server", "argocd-server.argocd.svc.cluster.local", "--insecure"]  # token via env ARGOCD_AUTH_TOKEN, never argv
         env:
-          - name: ARGOCD_TOKEN
+          - name: ARGOCD_AUTH_TOKEN
             valueFrom:
               secretKeyRef:
                 name: argocd-ci-token
