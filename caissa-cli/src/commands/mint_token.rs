@@ -17,6 +17,14 @@
 //! - no agent token, root token, api key or secret value is ever logged or put in an error;
 //! - only the minter holds `GARDIAN_ROOT_TOKEN` and `GARDIAN_API_KEY` (read from files).
 //!
+//! **Agent-token mode** (`--mode agent-token`, Caissa#151): for a service that must hold the *agent token itself*
+//! (Farga's optimizer re-reads it from a file before every resolve) instead of a resolved static secret.
+//! Steps 1, 2 and 4 only: no `/credentials/resolve`, no `previous` key, one Secret in one namespace holding the
+//! agent token under key `token` plus a `refreshed-at` annotation. The ONE difference in teardown: revoking the
+//! root cascades to the agent tokens it minted, so after a SUCCESSFUL write the root is NOT revoked (the minter
+//! discards its value at exit and it expires on its own TTL). Every failure path still revokes, so a run that did
+//! not hand over a token leaves no live one. Every other mode always revokes, as above.
+//!
 //! Rotation: when the resolved value differs from the one already in a namespace's Secret, the old
 //! value is kept under key `previous` so Farga can accept current + previous
 //! (`FARGA_WRITE_TOKEN_PREVIOUS`, Farga#24) while consumers roll. `--clear-previous` drops it.
@@ -31,6 +39,19 @@ use serde::Deserialize;
 /// Key holding the previous value during a rotation window.
 pub const PREVIOUS_KEY: &str = "previous";
 
+/// Annotation (unix seconds) the agent-token mode stamps on its Secret so a check can alarm on a stale token.
+pub const REFRESHED_AT_ANNOTATION: &str = "occitan.miegjorn.io/refreshed-at";
+
+/// What the minter hands to consumers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum MintMode {
+    /// Resolve a capability and write the static secret (Farga write token). Always revokes the root.
+    #[default]
+    Resolve,
+    /// Write the minted agent token itself. Does not revoke the root after a successful write.
+    AgentToken,
+}
+
 pub struct MintArgs {
     pub gardian_url: String,
     pub address: String,
@@ -41,6 +62,7 @@ pub struct MintArgs {
     pub clear_previous: bool,
     pub attempts: u32,
     pub backoff: Duration,
+    pub mode: MintMode,
 }
 
 impl Default for MintArgs {
@@ -55,6 +77,7 @@ impl Default for MintArgs {
             clear_previous: false,
             attempts: 4,
             backoff: Duration::from_secs(2),
+            mode: MintMode::Resolve,
         }
     }
 }
@@ -62,7 +85,13 @@ impl Default for MintArgs {
 /// Where the minter writes consumer Secrets. A trait so tests need no cluster.
 pub(crate) trait SecretStore {
     async fn get(&self, namespace: &str, name: &str) -> anyhow::Result<Option<BTreeMap<String, String>>>;
-    async fn apply(&self, namespace: &str, name: &str, data: BTreeMap<String, String>) -> anyhow::Result<()>;
+    async fn apply(
+        &self,
+        namespace: &str,
+        name: &str,
+        data: BTreeMap<String, String>,
+        annotations: BTreeMap<String, String>,
+    ) -> anyhow::Result<()>;
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -255,7 +284,7 @@ async fn write_everywhere<S: SecretStore>(
             match plan(existing.as_ref(), value, args.clear_previous) {
                 None => Ok(Outcome::Unchanged),
                 Some((data, outcome)) => {
-                    store.apply(ns, &args.secret_name, data).await?;
+                    store.apply(ns, &args.secret_name, data, BTreeMap::new()).await?;
                     Ok(outcome)
                 }
             }
@@ -286,6 +315,9 @@ pub(crate) async fn mint<S: SecretStore>(
     store: &S,
 ) -> anyhow::Result<MintReport> {
     let gardian = Gardian::new(args)?;
+    if args.mode == MintMode::AgentToken {
+        return mint_agent_token(&gardian, args, api_key, root_bearer, store).await;
+    }
 
     // If /auth fails (including the fail-closed 500) no token exists, so there is nothing to revoke.
     let root = gardian.auth(api_key).await?;
@@ -305,6 +337,49 @@ pub(crate) async fn mint<S: SecretStore>(
         (Ok(_), Err(r)) => Err(anyhow!("Secret written, but revoking the minter's root token failed: {r}")),
         (Err(w), Ok(())) => Err(w),
         (Err(w), Err(r)) => Err(anyhow!("{w}; additionally, revoking the minter's root token failed: {r}")),
+    }
+}
+
+/// Agent-token mode: write the minted agent token itself; revoke the root only when that did NOT succeed.
+async fn mint_agent_token<S: SecretStore>(
+    gardian: &Gardian<'_>,
+    args: &MintArgs,
+    api_key: &str,
+    root_bearer: &str,
+    store: &S,
+) -> anyhow::Result<MintReport> {
+    let root = gardian.auth(api_key).await?;
+
+    let work: anyhow::Result<MintReport> = async {
+        if args.namespaces.len() != 1 {
+            bail!("agent-token mode writes exactly one Secret in exactly one namespace (got {})", args.namespaces.len());
+        }
+        let ns = &args.namespaces[0];
+        let agent = gardian.agent_token(&root, root_bearer).await?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let data = BTreeMap::from([(SECRET_KEY.to_string(), agent.value.clone())]);
+        let annotations = BTreeMap::from([(REFRESHED_AT_ANNOTATION.to_string(), now.to_string())]);
+        let existed = store.get(ns, &args.secret_name).await.map(|e| e.is_some());
+        // Namespace only in the error: store errors can echo request bodies, which hold the token.
+        store
+            .apply(ns, &args.secret_name, data, annotations)
+            .await
+            .map_err(|_| anyhow!("failed to write Secret '{}' in namespace {}", args.secret_name, ns))?;
+        let outcome = if existed.unwrap_or(false) { Outcome::Updated } else { Outcome::Created };
+        Ok(MintReport { per_namespace: vec![(ns.clone(), outcome)] })
+    }
+    .await;
+
+    match work {
+        // The token is in the Secret: revoking the root now would cascade to it, so the root is left to its TTL.
+        Ok(report) => Ok(report),
+        Err(w) => match gardian.revoke(&root.token_id, root_bearer).await {
+            Ok(()) => Err(w),
+            Err(r) => Err(anyhow!("{w}; additionally, revoking the minter's root token failed: {r}")),
+        },
     }
 }
 
@@ -336,7 +411,13 @@ impl SecretStore for KubeStore {
         Ok(Some(data))
     }
 
-    async fn apply(&self, namespace: &str, name: &str, data: BTreeMap<String, String>) -> anyhow::Result<()> {
+    async fn apply(
+        &self,
+        namespace: &str,
+        name: &str,
+        data: BTreeMap<String, String>,
+        annotations: BTreeMap<String, String>,
+    ) -> anyhow::Result<()> {
         use k8s_openapi::{api::core::v1::Secret, apimachinery::pkg::apis::meta::v1::ObjectMeta, ByteString};
         use kube::api::{Patch, PatchParams};
         let api: kube::Api<Secret> = kube::Api::namespaced(self.client.clone(), namespace);
@@ -348,6 +429,7 @@ impl SecretStore for KubeStore {
                     "app.kubernetes.io/managed-by".to_string(),
                     "caissa-mint-token".to_string(),
                 )])),
+                annotations: if annotations.is_empty() { None } else { Some(annotations) },
                 ..Default::default()
             },
             type_: Some("Opaque".into()),
@@ -387,6 +469,7 @@ mod tests {
     #[derive(Default)]
     struct MemStore {
         data: Mutex<BTreeMap<(String, String), BTreeMap<String, String>>>,
+        notes: Mutex<BTreeMap<(String, String), BTreeMap<String, String>>>,
         applies: Mutex<u32>,
         fail_ns: Option<String>,
     }
@@ -395,13 +478,20 @@ mod tests {
         async fn get(&self, ns: &str, name: &str) -> anyhow::Result<Option<BTreeMap<String, String>>> {
             Ok(self.data.lock().unwrap().get(&(ns.into(), name.into())).cloned())
         }
-        async fn apply(&self, ns: &str, name: &str, d: BTreeMap<String, String>) -> anyhow::Result<()> {
+        async fn apply(
+            &self,
+            ns: &str,
+            name: &str,
+            d: BTreeMap<String, String>,
+            a: BTreeMap<String, String>,
+        ) -> anyhow::Result<()> {
             if self.fail_ns.as_deref() == Some(ns) {
                 // A realistic store error that echoes the request body (which holds the secret).
                 bail!("apply rejected: body {d:?}");
             }
             *self.applies.lock().unwrap() += 1;
             self.data.lock().unwrap().insert((ns.into(), name.into()), d);
+            self.notes.lock().unwrap().insert((ns.into(), name.into()), a);
             Ok(())
         }
     }
@@ -604,6 +694,124 @@ mod tests {
         assert!(err.contains("nervi"), "{err}");
         assert_no_secrets(&err);
         assert_eq!(store.data.lock().unwrap().len(), 2, "the other namespaces were still written");
+    }
+
+    // ── agent-token mode (Caissa#151) ──────────────────────────────────────────────────────
+
+    fn agent_args(server: &MockServer) -> MintArgs {
+        MintArgs {
+            address: "occitan/farga-optimizer".into(),
+            secret_name: "farga-optimizer-token".into(),
+            namespaces: vec!["occitan-system".into()],
+            mode: MintMode::AgentToken,
+            ..args(server)
+        }
+    }
+
+    async fn mount_optimizer_tokens_ok(s: &MockServer) {
+        Mock::given(method("POST")).and(path("/tokens")).and(header("authorization", format!("Bearer {ROOT_BEARER}").as_str()))
+            .and(body_json(serde_json::json!({"root_token": ROOT_VALUE, "address": "occitan/farga-optimizer"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"token_id": "agent-id-1", "value": AGENT_VALUE, "expires_at": "2099-01-01T00:00:00Z"})))
+            .mount(s).await;
+    }
+
+    async fn mount_resolve_never(s: &MockServer) {
+        Mock::given(method("POST")).and(path("/credentials/resolve")).respond_with(ResponseTemplate::new(200)).expect(0).mount(s).await;
+    }
+
+    #[test]
+    fn the_default_mode_is_resolve_which_always_revokes() {
+        assert_eq!(MintArgs::default().mode, MintMode::Resolve);
+        assert_eq!(MintMode::default(), MintMode::Resolve);
+    }
+
+    #[tokio::test]
+    async fn agent_token_mode_writes_only_the_agent_token_and_does_not_revoke_the_root() {
+        let s = MockServer::start().await;
+        mount_auth_ok(&s).await; mount_optimizer_tokens_ok(&s).await; mount_resolve_never(&s).await;
+        mount_revoke(&s, 200, 0).await; // revoking the root would cascade to the token just written
+        let store = MemStore::default();
+
+        let report = mint(&agent_args(&s), API_KEY, ROOT_BEARER, &store).await.unwrap();
+
+        assert_eq!(report.per_namespace, vec![("occitan-system".to_string(), Outcome::Created)]);
+        let data = store.data.lock().unwrap();
+        assert_eq!(data.len(), 1);
+        let d = &data[&("occitan-system".to_string(), "farga-optimizer-token".to_string())];
+        assert_eq!(d.get("token").map(String::as_str), Some(AGENT_VALUE));
+        assert_eq!(d.len(), 1, "only the agent token may be written, got keys {:?}", d.keys());
+        assert!(d.values().all(|v| v != ROOT_VALUE && v != ROOT_BEARER && v != API_KEY));
+        let notes = store.notes.lock().unwrap();
+        let a = &notes[&("occitan-system".to_string(), "farga-optimizer-token".to_string())];
+        assert!(a.get(REFRESHED_AT_ANNOTATION).is_some_and(|v| v.parse::<u64>().is_ok()), "refreshed-at annotation is unix seconds");
+        assert!(a.values().all(|v| v != AGENT_VALUE && v != ROOT_VALUE && v != ROOT_BEARER && v != API_KEY));
+    }
+
+    #[tokio::test]
+    async fn agent_token_mode_second_run_updates_the_same_secret() {
+        let s = MockServer::start().await;
+        mount_auth_ok(&s).await; mount_optimizer_tokens_ok(&s).await; mount_revoke(&s, 200, 0).await;
+        let store = MemStore::default();
+        mint(&agent_args(&s), API_KEY, ROOT_BEARER, &store).await.unwrap();
+        let report = mint(&agent_args(&s), API_KEY, ROOT_BEARER, &store).await.unwrap();
+        assert_eq!(report.per_namespace[0].1, Outcome::Updated);
+        assert_eq!(*store.applies.lock().unwrap(), 2, "a new token is written every run, never skipped as unchanged");
+    }
+
+    #[tokio::test]
+    async fn agent_token_mode_tokens_401_revokes_the_root_and_writes_nothing() {
+        let s = MockServer::start().await;
+        mount_auth_ok(&s).await; mount_revoke(&s, 200, 1).await;
+        Mock::given(method("POST")).and(path("/tokens")).respond_with(ResponseTemplate::new(401)).mount(&s).await;
+        let store = MemStore::default();
+        let err = mint(&agent_args(&s), API_KEY, ROOT_BEARER, &store).await.unwrap_err().to_string();
+        assert!(err.contains("401"), "{err}");
+        assert_no_secrets(&err);
+        assert!(store.data.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn agent_token_mode_store_failure_revokes_the_root_and_leaks_nothing() {
+        let s = MockServer::start().await;
+        mount_auth_ok(&s).await; mount_optimizer_tokens_ok(&s).await; mount_revoke(&s, 200, 1).await;
+        let store = MemStore { fail_ns: Some("occitan-system".into()), ..Default::default() };
+        let err = mint(&agent_args(&s), API_KEY, ROOT_BEARER, &store).await.unwrap_err().to_string();
+        assert!(err.contains("occitan-system"), "{err}");
+        assert_no_secrets(&err);
+        assert!(store.data.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn agent_token_mode_failure_plus_failed_revoke_reports_both_without_secrets() {
+        let s = MockServer::start().await;
+        mount_auth_ok(&s).await; mount_revoke(&s, 500, 1).await;
+        Mock::given(method("POST")).and(path("/tokens")).respond_with(ResponseTemplate::new(400)).mount(&s).await;
+        let err = mint(&agent_args(&s), API_KEY, ROOT_BEARER, &MemStore::default()).await.unwrap_err().to_string();
+        assert!(err.contains("revoking"), "{err}");
+        assert_no_secrets(&err);
+    }
+
+    #[tokio::test]
+    async fn agent_token_mode_refuses_more_than_one_namespace_and_revokes() {
+        let s = MockServer::start().await;
+        mount_auth_ok(&s).await; mount_revoke(&s, 200, 1).await;
+        let mut a = agent_args(&s);
+        a.namespaces = vec!["occitan-system".into(), "agents".into()];
+        let store = MemStore::default();
+        let err = mint(&a, API_KEY, ROOT_BEARER, &store).await.unwrap_err().to_string();
+        assert!(err.contains("exactly one"), "{err}");
+        assert!(store.data.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn agent_token_mode_auth_failure_has_nothing_to_revoke() {
+        let s = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/auth")).respond_with(ResponseTemplate::new(401)).mount(&s).await;
+        mount_revoke(&s, 200, 0).await;
+        let err = mint(&agent_args(&s), API_KEY, ROOT_BEARER, &MemStore::default()).await.unwrap_err().to_string();
+        assert!(err.contains("401"), "{err}");
+        assert_no_secrets(&err);
     }
 
     #[test]

@@ -116,7 +116,7 @@ enum Commands {
     /// Deploy-time minter for the Farga write secret (Caissa#80, Option C).
     /// Walks Gardian's credential chain (/auth -> /tokens -> /credentials/resolve), writes ONLY the
     /// resolved `farga_write` secret into a k8s Secret in each consumer namespace, and always
-    /// revokes its root token at the end. Reads GARDIAN_API_KEY and GARDIAN_ROOT_TOKEN from files
+    /// revokes its root token at the end (except `--mode agent-token`, see below). Reads GARDIAN_API_KEY and GARDIAN_ROOT_TOKEN from files
     /// (never argv/env) and holds them for this run only; run it as the dedicated minter Job.
     MintToken {
         #[arg(long, env = "GARDIAN_URL", default_value = "http://gardian.occitan-system.svc.cluster.local:7400")]
@@ -148,6 +148,11 @@ enum Commands {
         attempts: u32,
         #[arg(long, default_value_t = 2)]
         backoff_secs: u64,
+        /// `resolve` (default): write a resolved static secret and always revoke the root. `agent-token`:
+        /// write the minted agent token itself (one Secret, one namespace) and do NOT revoke the root after
+        /// a successful write, because revoking cascades to the token just written (Caissa#151).
+        #[arg(long, value_enum, default_value_t = commands::mint_token::MintMode::Resolve)]
+        mode: commands::mint_token::MintMode,
     },
     /// Fondament registry operations.
     Fondament {
@@ -218,11 +223,11 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::MintToken {
             gardian_url, address, capability, credential_key, secret_name, namespaces,
-            api_key_file, root_bearer_file, clear_previous, attempts, backoff_secs,
+            api_key_file, root_bearer_file, clear_previous, attempts, backoff_secs, mode,
         } => {
             let args = commands::mint_token::MintArgs {
                 gardian_url, address, capability, credential_key, secret_name, namespaces,
-                clear_previous, attempts, backoff: std::time::Duration::from_secs(backoff_secs),
+                clear_previous, attempts, backoff: std::time::Duration::from_secs(backoff_secs), mode,
             };
             commands::mint_token::run(args, &api_key_file, &root_bearer_file).await
         }
