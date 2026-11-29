@@ -5,6 +5,15 @@ image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-85d0c96
 # reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
 # the occitan chart's openbao.image.
 openbaoImage: openbao/openbao:2.3.1
+# Secret (key `token`) holding the OpenBao token the `fetch-tokens` initContainers use. Default `openbao` is the ROOT
+# token (legacy). Set it to the scoped, read-only token created by scripts/setup-openbao-consumer-tokens.sh
+# (Caissa#86): `openbao-token-agents` for this chart (and `openbao-token-guilhem` for the guilhem chart).
+# Runbook: docs/runbooks/openbao-consumer-tokens.md
+openbaoTokenSecret: openbao
+
+# Same, for the issue-sync and ingest CronJobs: they only read gitlab and github-app, so they get the narrower
+# `openbao-token-jobs` (no Matrix passwords). Default `openbao` (root, legacy).
+openbaoJobsTokenSecret: openbao
 
 # Image for issue-sync CronJobs. Must have: gh, curl, sh.
 # ghcr.io/cli/cli never published Docker images — ubuntu:22.04 has gh in apt.
