@@ -88,7 +88,10 @@ data:
       if [ -f "$UNSEAL_FILE" ]; then
         # Initialised but sealed (normal pod restart): unseal with stored key.
         echo "[openbao] unsealing..."
-        bao operator unseal "$(cat $UNSEAL_FILE)"
+        # The key is sent on stdin (`key=-`), never as an argument: `bao operator unseal <key>` would put it in the
+        # process command line (readable via /proc by anything in the container). `operator unseal` cannot read
+        # a non-terminal stdin, so use the equivalent write to sys/unseal.
+        bao write sys/unseal key=- < "$UNSEAL_FILE" >/dev/null
         echo "[openbao] unsealed"
       else
         # First run: initialise, save keys to PVC, unseal.
@@ -114,7 +117,7 @@ data:
         printf '%s' "$ROOT"   > "$TOKEN_FILE"
         chmod 600 "$UNSEAL_FILE" "$TOKEN_FILE"
         echo "[openbao] keys written to PVC — run scripts/init-openbao.sh to sync k8s secret"
-        bao operator unseal "$UNSEAL"
+        printf '%s' "$UNSEAL" | bao write sys/unseal key=- >/dev/null
         # Do not print the root token: it is on the PVC ($TOKEN_FILE) and is synced by scripts/init-openbao.sh.
         echo "[openbao] init + unseal complete"
       fi
