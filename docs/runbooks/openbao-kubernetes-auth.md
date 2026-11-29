@@ -20,17 +20,25 @@ auth available, with a read-only role for the Charradissa provisioner (exact pat
    It refuses to run while the pod is not on ServiceAccount `openbao`. Running it twice changes nothing (the second run says
    "already enabled" and rewrites identical config/roles). Its self-check reads the config and each role back as root.
 5. **Verify a real login** (not covered by the offline test). From a pod running as `charradissa-provisioner`
-   (for example temporarily set `replicas: 1` on the Charradissa Deployment, or a one-off pod with that `serviceAccountName`):
-   - `bao write -field=token auth/kubernetes/login role=charradissa-provisioner jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token`
-     must succeed (do not print the token; export it as `BAO_TOKEN` through a variable, not a command line, in a shared shell);
-   - with that token, `bao kv get -field=token secret/occitan/synapse-admin-token` succeeds (do not print it; redirect to /dev/null)
-     and these are denied (403): `bao kv get secret/occitan/anthropic` (any other secret), `bao kv get secret/_gardian/tokens/by-id/x`,
-     `bao kv list secret/`. Record the results on Gardian#12.
+   (for example temporarily set `replicas: 1` on the Charradissa Deployment, or a one-off pod with that `serviceAccountName`).
+   Keep tokens out of command lines and output: put the login token in a shell variable and pass it on stdin or via `BAO_TOKEN`.
+   - login succeeds: `bao write -field=token auth/kubernetes/login role=charradissa-provisioner jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token`;
+   - `bao token lookup` (with that token) shows `policies [provisioner-read]` ONLY (no `default`) and a TTL at or below 15m;
+   - allowed: `bao kv get -field=token secret/occitan/synapse-admin-token >/dev/null`;
+   - **must all be denied (403)**: `bao kv get secret/occitan/gardian-root-token`, `bao kv get secret/occitan/gardian-api-key`,
+     `bao kv get secret/occitan/anthropic`, `bao kv get secret/_gardian/tokens/by-id/x`, `bao kv list secret/`, `bao kv list secret/occitan`,
+     and any write: `bao kv put secret/occitan/synapse-admin-token x=y` (against a scratch path, never a real secret);
+   - **identity binding**: a login as the `default` ServiceAccount (any pod without `serviceAccountName`) against role `charradissa-provisioner`,
+     and a login as `charradissa-provisioner` against role `guilhem` (if that role exists), must both be refused.
+   Record the results on Gardian#12.
 6. `bao auth list` shows `kubernetes/`.
 
-## Rollback
-`bao auth disable kubernetes` (root) removes the method and its roles; set the flag back to `false` to return the OpenBao pod to
-the default ServiceAccount (another restart/unseal). The ClusterRoleBinding disappears with the flag.
+## Rollback (in this order)
+1. Revert any client that logs in with these roles (the C5 Charradissa wiring) so nothing depends on them.
+2. `bao policy delete provisioner-read` (and `gardian-token-store` / `gardian-read` only if nothing else uses them: Gardian may), as root.
+3. `bao auth disable kubernetes` removes the method, its config and every role.
+4. Set `openbaoKubernetesAuth.enabled` back to `false`: the ClusterRoleBinding disappears and the OpenBao pod returns to the default ServiceAccount.
+   That restarts it: confirm it comes back sealed-then-unsealed (`bao status` shows `Sealed false`) before declaring done.
 
 ## Not covered / caveats
 - Offline tests use stubs: they prove the script's arguments, idempotence and token handling, not that OpenBao accepts them.

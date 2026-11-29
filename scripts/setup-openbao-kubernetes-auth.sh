@@ -25,22 +25,25 @@ set -euo pipefail
 
 OB_NS=occitan-system; MOUNT=secret; ORG=occitan; TTL=15m; DRY=0
 usage() { sed -n '2,22p' "$0"; }
+need_val() { [[ $# -ge 2 && -n "$2" ]] || { echo "error: $1 needs a value" >&2; usage; exit 1; }; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
-    --ns) OB_NS="$2"; shift 2 ;;
-    --mount) MOUNT="$2"; shift 2 ;;
-    --org) ORG="$2"; shift 2 ;;
-    --ttl) TTL="$2"; shift 2 ;;
+    --ns) need_val "$@"; OB_NS="$2"; shift 2 ;;
+    --mount) need_val "$@"; MOUNT="$2"; shift 2 ;;
+    --org) need_val "$@"; ORG="$2"; shift 2 ;;
+    --ttl) need_val "$@"; TTL="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage; exit 1 ;;
   esac
 done
 for v in "OB_NS=$OB_NS" "MOUNT=$MOUNT" "ORG=$ORG"; do
-  [[ "${v#*=}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid ${v%%=*} value (allowed: A-Za-z0-9._-)" >&2; exit 1; }
+  [[ "${v#*=}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "error: invalid ${v%%=*} value (allowed: letters, digits, _ and -, not starting with - or .)" >&2; exit 1; }
 done
-[[ "$TTL" =~ ^[0-9]+[smh]$ ]] || { echo "error: --ttl must look like 900s, 15m or 1h" >&2; exit 1; }
+# 0 would mean "the system default" (about 32 days) in OpenBao, so it is refused; leading zeros would be read as octal.
+[[ "$TTL" =~ ^[1-9][0-9]{0,5}[smh]$ ]] || { echo "error: --ttl must look like 900s, 15m or 1h (positive, no leading zero)" >&2; exit 1; }
 case "${TTL: -1}" in s) TTL_SEC="${TTL%?}" ;; m) TTL_SEC=$(( ${TTL%?} * 60 )) ;; h) TTL_SEC=$(( ${TTL%?} * 3600 )) ;; esac
+[[ "$TTL_SEC" -le 3600 ]] || { echo "error: --ttl above 1h is refused: these are short-lived logins" >&2; exit 1; }
 
 # role name | service account | namespace | policy | required (1 = fail if the policy is missing, 0 = skip with a warning)
 ROLES=(
@@ -64,7 +67,8 @@ fi
 
 OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)"
 [[ -n "$OBPOD" ]] || { echo "error: no openbao pod found in namespace $OB_NS" >&2; exit 1; }
-POD_SA="$(kubectl get "$OBPOD" -n "$OB_NS" -o jsonpath='{.spec.serviceAccountName}')"
+read -r POD_SA POD_PHASE POD_DEL <<<"$(kubectl get "$OBPOD" -n "$OB_NS" -o jsonpath='{.spec.serviceAccountName} {.status.phase} {.metadata.deletionTimestamp}')"
+[[ "${POD_PHASE:-}" == "Running" && -z "${POD_DEL:-}" ]] || { echo "error: the OpenBao pod is not Running (phase '${POD_PHASE:-unknown}') or is terminating; wait for the restart to finish and re-run" >&2; exit 1; }
 [[ "$POD_SA" == "openbao" ]] || { echo "error: the OpenBao pod runs as ServiceAccount '${POD_SA:-default}', not 'openbao'. Enable openbaoKubernetesAuth (Caissa#104), let it sync and the pod restart, then re-run." >&2; exit 1; }
 ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}' | base64 -d)"
 [[ -n "$ROOT_TOKEN" ]] || { echo "error: could not read the root token from secret/$OB_NS/openbao" >&2; exit 1; }
@@ -78,7 +82,8 @@ echo "== policy provisioner-read (read on $MOUNT/data/$ORG/synapse-admin-token o
 echo "   ok"
 
 echo "== auth method kubernetes/"
-if root 'bao auth list -format=json' | grep -q '"kubernetes/"'; then
+al="$(root 'bao auth list -format=json')"
+if grep -q '"kubernetes/"' <<<"$al"; then
   echo "   already enabled"
 else
   root 'bao auth enable kubernetes' >/dev/null
@@ -86,7 +91,8 @@ else
 fi
 # Run inside the pod: KUBERNETES_SERVICE_* and the mounted CA are the in-cluster values. No token_reviewer_jwt: OpenBao falls back
 # to its own ServiceAccount token, which holds system:auth-delegator (Caissa#104).
-root 'bao write auth/kubernetes/config kubernetes_host="https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}" kubernetes_ca_cert=@/var/run/secrets/kubernetes.io/serviceaccount/ca.crt' >/dev/null
+# (an IPv6 service host must be bracketed; issuer validation is disabled explicitly: the issuer differs between distributions)
+root 'h="${KUBERNETES_SERVICE_HOST}"; case "$h" in *:*) h="[$h]" ;; esac; bao write auth/kubernetes/config kubernetes_host="https://${h}:${KUBERNETES_SERVICE_PORT}" kubernetes_ca_cert=@/var/run/secrets/kubernetes.io/serviceaccount/ca.crt disable_iss_validation=true' >/dev/null
 echo "   config written (in-cluster API host + CA)"
 
 echo "== roles"
@@ -98,13 +104,14 @@ for r in "${ROLES[@]}"; do
     echo "   warning: policy $pol does not exist yet; role $rn skipped (re-run after creating it, e.g. scripts/setup-openbao-consumer-tokens.sh)" >&2
     continue
   fi
-  root "bao write auth/kubernetes/role/$rn bound_service_account_names=$sa bound_service_account_namespaces=$ns token_policies=$pol token_ttl=$TTL token_max_ttl=$TTL" >/dev/null
+  root "bao write auth/kubernetes/role/$rn bound_service_account_names=$sa bound_service_account_namespaces=$ns token_policies=$pol token_no_default_policy=true token_ttl=$TTL token_max_ttl=$TTL" >/dev/null
   made+=("$r"); echo "   role $rn -> $ns/$sa, policy $pol, ttl $TTL"
 done
 
 echo "== self-check (as root)"
 bad=0
-root 'bao auth list -format=json' | grep -q '"kubernetes/"' && echo "   ok: kubernetes/ is listed" || { echo "error: kubernetes/ is not listed" >&2; bad=1; }
+al="$(root 'bao auth list -format=json' || true)"
+grep -q '"kubernetes/"' <<<"$al" && echo "   ok: kubernetes/ is listed" || { echo "error: kubernetes/ is not listed" >&2; bad=1; }
 host="$(root 'bao read -field=kubernetes_host auth/kubernetes/config' 2>/dev/null || true)"
 [[ "$host" == https://* ]] && echo "   ok: auth/kubernetes/config has an in-cluster https host" || { echo "error: auth/kubernetes/config has no https host" >&2; bad=1; }
 for r in "${made[@]}"; do
@@ -113,9 +120,11 @@ for r in "${made[@]}"; do
   nss="$(root "bao read -field=bound_service_account_namespaces auth/kubernetes/role/$rn" 2>/dev/null || true)"
   pols="$(root "bao read -field=token_policies auth/kubernetes/role/$rn" 2>/dev/null || true)"
   ttl="$(root "bao read -field=token_ttl auth/kubernetes/role/$rn" 2>/dev/null || true)"
-  if [[ "$names" == "[$sa]" && "$nss" == "[$ns]" && "$pols" == "[$pol]" && "$ttl" == "$TTL_SEC" ]]; then
-    echo "   ok: role $rn is bound to exactly $ns/$sa, policy $pol, ttl ${TTL_SEC}s"
-  else echo "error: role $rn is not as intended (names=$names namespaces=$nss policies=$pols ttl=$ttl)" >&2; bad=1; fi
+  mttl="$(root "bao read -field=token_max_ttl auth/kubernetes/role/$rn" 2>/dev/null || true)"
+  nodef="$(root "bao read -field=token_no_default_policy auth/kubernetes/role/$rn" 2>/dev/null || true)"
+  if [[ "$names" == "[$sa]" && "$nss" == "[$ns]" && "$pols" == "[$pol]" && "$ttl" == "$TTL_SEC" && "$mttl" == "$TTL_SEC" && "$nodef" == "true" ]]; then
+    echo "   ok: role $rn is bound to exactly $ns/$sa, policy $pol only (no default policy), ttl and max ttl ${TTL_SEC}s"
+  else echo "error: role $rn is not as intended (names=$names namespaces=$nss policies=$pols ttl=$ttl max_ttl=$mttl no_default_policy=$nodef)" >&2; bad=1; fi
 done
 unset ROOT_TOKEN
 [[ "$bad" -eq 0 ]] || exit 1
