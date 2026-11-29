@@ -110,7 +110,7 @@ revoke_previous() { # <accessor> <group> -> 0 revoked, 1 failed/skipped (message
     if grep -qiE 'invalid accessor|accessor not found|no such accessor' <<<"$out"; then
       echo "   note: the previous token is already gone (OpenBao does not know that accessor); nothing to revoke" >&2
     else
-      echo "   warning: could not look up the previous token (accessor $acc): ${out:0:120}; NOT revoking it, check by hand" >&2
+      echo "   warning: could not look up the previous token (accessor $acc): $(printf "%s" "$out" | head -c 120); NOT revoking it, check by hand" >&2
     fi
     return 1
   fi
