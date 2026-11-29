@@ -123,24 +123,12 @@ helm dependency update deploy/charts/occitan
 green "Chart.lock generated — commit deploy/charts/occitan/Chart.lock and deploy/charts/occitan/charts/"
 
 # ─── ArgoCD: register GitHub repo ────────────────────────────────────────────
-ARGOCD_PASSWORD=$(kubectl -n argocd get secret argocd-initial-admin-secret \
-  -o jsonpath="{.data.password}" 2>/dev/null | base64 -d 2>/dev/null || echo "")
-
-if [ -n "${ARGOCD_PASSWORD}" ]; then
-  blue "Logging into ArgoCD CLI..."
-  argocd login \
-    "$(kubectl get svc argocd-server -n argocd -o jsonpath='{.status.loadBalancer.ingress[0].ip}')" \
-    --username admin \
-    --password "${ARGOCD_PASSWORD}" \
-    --insecure 2>/dev/null || \
-  argocd login localhost:8080 --username admin --password "${ARGOCD_PASSWORD}" --insecure 2>/dev/null || \
-  yellow "ArgoCD CLI login failed — run manually after port-forward (see docs/install.md)"
-
-  blue "Registering GitHub repo with ArgoCD..."
-  yellow "If Caissa is a private GitHub repo, provide credentials:"
-  yellow "  argocd repo add https://github.com/miegjorn/Caissa.git --username <user> --password <token>"
-  yellow "  or: argocd repo add git@github.com:miegjorn/Caissa.git --ssh-private-key-path ~/.ssh/id_ed25519"
-fi
+# No `argocd login --password ...` / `argocd repo add --password ...` here: those put the admin password or a GitHub token in the
+# command line (visible in `ps`). Log in interactively (the CLI prompts), and register a private repo with a declarative Secret.
+yellow "ArgoCD CLI: run 'argocd login localhost:8080 --username admin --insecure' yourself (it prompts for the password; fetch it with:"
+yellow "  kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)"
+yellow "If Caissa is a private GitHub repo, register it with a repository Secret (docs/install.md, section 3c) or an SSH key:"
+yellow "  argocd repo add git@github.com:miegjorn/Caissa.git --ssh-private-key-path ~/.ssh/id_ed25519"
 
 # ─── ghcr.io pull secret ─────────────────────────────────────────────────────
 # Pods pull private ghcr.io/miegjorn/* images — they need ghcr-creds before ArgoCD syncs.
