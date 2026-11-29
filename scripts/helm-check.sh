@@ -160,6 +160,9 @@ if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-t
 step "verify-gardian-networkpolicy.sh decision logic (stubbed kubectl, offline)"
 if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardian-networkpolicy test" >&2; fail=1; fi
 
+step "setup-openbao-kubernetes-auth.sh (stubbed kubectl/bao, offline)"
+if ! scripts/test-setup-openbao-kubernetes-auth.sh; then echo "FAIL: setup-openbao-kubernetes-auth test" >&2; fail=1; fi
+
 step "setup-openbao-consumer-tokens.sh: exact-path read-only policies, scoping proof (stubbed, offline)"
 if ! scripts/test-setup-openbao-consumer-tokens.sh; then echo "FAIL: setup-openbao-consumer-tokens test" >&2; fail=1; fi
 
