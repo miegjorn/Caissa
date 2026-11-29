@@ -22,12 +22,18 @@ auth available, with a read-only role for the Charradissa provisioner (exact pat
 5. **Verify a real login** (not covered by the offline test). From a pod running as `charradissa-provisioner`
    (for example temporarily set `replicas: 1` on the Charradissa Deployment, or a one-off pod with that `serviceAccountName`).
    Keep tokens out of command lines and output: put the login token in a shell variable and pass it on stdin or via `BAO_TOKEN`.
-   - login succeeds: `bao write -field=token auth/kubernetes/login role=charradissa-provisioner jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token`;
-   - `bao token lookup` (with that token) shows `policies [provisioner-read]` ONLY (no `default`) and a TTL at or below 15m;
-   - allowed: `bao kv get -field=token secret/occitan/synapse-admin-token >/dev/null`;
-   - **must all be denied (403)**: `bao kv get secret/occitan/gardian-root-token`, `bao kv get secret/occitan/gardian-api-key`,
-     `bao kv get secret/occitan/anthropic`, `bao kv get secret/_gardian/tokens/by-id/x`, `bao kv list secret/`, `bao kv list secret/occitan`,
-     and any write: `bao kv put secret/occitan/synapse-admin-token x=y` (against a scratch path, never a real secret);
+   - login succeeds, and the login response shows the policies and TTL (no separate `token lookup`: `lookup-self` needs the default policy,
+     which these tokens deliberately do not have). Do NOT print the token: save the response and read only the non-secret fields:
+     `bao write -format=json auth/kubernetes/login role=charradissa-provisioner jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token > /tmp/login.json`
+     then show only `.auth.policies` (must be exactly `["provisioner-read"]`, no `default`) and `.auth.lease_duration` (900 or less), and
+     `rm /tmp/login.json` afterwards; take `.auth.client_token` into `BAO_TOKEN` for the next checks without echoing it;
+   - allowed (print only the exit code, never the value): `bao kv get -field=token secret/occitan/synapse-admin-token >/dev/null 2>&1; echo $?`
+     must print `0`. The field is `token`, which is what Guilhem's `fetch-tokens` reads (Caissa#107: seed with `scripts/seed-secret.sh occitan/synapse-admin-token --field token`);
+   - **must all be denied** (each prints a non-zero exit code; redirect everything so a wrong policy cannot print a secret):
+     `bao kv get secret/occitan/gardian-root-token >/dev/null 2>&1; echo $?`, the same for `secret/occitan/gardian-api-key`,
+     `secret/occitan/anthropic`, `secret/_gardian/tokens/by-id/x`, and `bao kv list secret/ >/dev/null 2>&1; echo $?`, `bao kv list secret/occitan >/dev/null 2>&1; echo $?`;
+     a write must be refused too, against a path that holds no real secret: `bao kv put secret/occitan/_probe x=y >/dev/null 2>&1; echo $?`
+     (never the synapse-admin-token path);
    - **identity binding**: a login as the `default` ServiceAccount (any pod without `serviceAccountName`) against role `charradissa-provisioner`,
      and a login as `charradissa-provisioner` against role `guilhem` (if that role exists), must both be refused.
    Record the results on Gardian#12.
