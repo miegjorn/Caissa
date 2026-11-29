@@ -102,6 +102,9 @@ openbaoTokens:
     schedule: "37 4 * * 0"
     # One renewal CronJob per group that actually has a token (created by scripts/setup-openbao-consumer-tokens.sh).
     # A CronJob whose Secret does not exist would sit in CreateContainerConfigError, so enable only what you created.
+    # Per-component agent tokens (openbao-token-agent-<name>, scripts/setup-openbao-consumer-tokens.sh --per-component): list the component
+    # names whose token exists, e.g. [gardian, fondament, ...]. Default none.
+    components: []
     groups:
       guilhem: true
       agents: true

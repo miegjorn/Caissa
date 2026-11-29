@@ -44,3 +44,15 @@ is granted explicitly. The 8 component agents still share one `agents` token (pe
 ## Rollback
 Set `openbaoTokens.enabled: false` and the `openbaoTokenSecret` values back to `openbao` (the defaults); restart.
 Revoke tokens with `bao token revoke -accessor <accessor>`; delete the `openbao-token-*` Secrets.
+
+## Per-component agent tokens (Caissa#117)
+The `agents` group gives every component agent Deployment the same token, which can read all eight Matrix passwords. To give each
+agent only its own:
+1. `scripts/setup-openbao-consumer-tokens.sh --per-component` (or `--only agent-<component>`): one token per component, policy
+   `consumer-agent-<component>-read` (gitlab, github-app-* and ONLY `matrix/<component>-password`), Secret `openbao-token-agent-<component>`
+   in `agents`. The sibling checks deny every other component's password.
+2. Set `openbaoTokenPerComponent: true` in the component-agents chart (the Deployments' `fetch-tokens` then read their own Secret; the
+   issue-sync/ingest CronJobs keep `openbaoJobsTokenSecret: openbao-token-jobs`), and list the components in
+   `openbaoTokens.renew.components` of the occitan chart so each token is renewed weekly.
+3. Restart the agents, then retire the shared `agents` token and the root Secret (the `agents` group stays in the script for a
+   transition; remove its Secret once nothing reads it).

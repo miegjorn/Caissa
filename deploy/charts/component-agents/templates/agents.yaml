@@ -84,7 +84,8 @@ spec:
             - name: BAO_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ $.Values.openbaoTokenSecret }}
+                  {{- /* One token per component (openbao-token-agent-<name>) when openbaoTokenPerComponent is on; else the shared one. */}}
+                  name: {{ if $.Values.openbaoTokenPerComponent }}openbao-token-agent-{{ .name }}{{ else }}{{ $.Values.openbaoTokenSecret }}{{ end }}
                   key: token
           volumeMounts:
             - name: creds

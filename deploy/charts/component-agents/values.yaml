@@ -11,6 +11,12 @@ openbaoImage: openbao/openbao:2.3.1
 # Runbook: docs/runbooks/openbao-consumer-tokens.md
 openbaoTokenSecret: openbao
 
+# One scoped OpenBao token per component agent (Caissa#117): each agent Deployment's fetch-tokens initContainer reads
+# `openbao-token-agent-<name>` (gitlab, github-app and only ITS OWN Matrix password) instead of the shared `openbaoTokenSecret`.
+# Create them first: scripts/setup-openbao-consumer-tokens.sh --per-component. The issue-sync/ingest CronJobs keep using
+# openbaoJobsTokenSecret. Default false (renders identically to before).
+openbaoTokenPerComponent: false
+
 # How the Secret `anthropic` is used (Caissa#124); see the guilhem chart. `api-key` (default) or `oauth`.
 anthropic:
   credentialType: api-key

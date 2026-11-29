@@ -116,6 +116,18 @@ printf '%s' "ACC-99" > "$T/secret.accessor.openbao-token-jobs"
 scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
 grep -q 'already gone' "$T/out" && ok "an explicit 'invalid accessor' answer is reported as already gone" || bad "already-gone case"
 
+# per-component tokens (Caissa#117): one token per agent with ONLY its own Matrix password
+reset; scripts/setup-openbao-consumer-tokens.sh --per-component >"$T/out" 2>&1 && rc=0 || rc=$?
+[ "$rc" -eq 0 ] && ok "--per-component: exit 0" || { bad "--per-component failed"; cat "$T/out" >&2; }
+n=$(ls "$T"/pol/consumer-agent-*-read 2>/dev/null | wc -l | tr -d ' '); [ "$n" -eq 8 ] && ok "--per-component creates one policy per component agent (8)" || bad "expected 8 agent policies, got $n"
+hasc() { grep -qxF "path \"secret/data/occitan/$2\" {" "$T/pol/consumer-agent-$1-read"; }
+{ hasc nervi matrix/nervi-password && ! hasc nervi matrix/farga-password && ! hasc nervi matrix/guilhem-password && ! hasc nervi synapse-admin-token && hasc nervi gitlab; } \
+  && ok "agent-nervi may read its own Matrix password and gitlab/github-app only (not another component's, not Guilhem's)" || bad "agent-nervi paths"
+grep -qx "openbao-token-agent-nervi agents" "$T/applied.txt" && grep -qx "openbao-token-agent-farga agents" "$T/applied.txt" && ok "per-component Secrets are applied in the agents namespace" || bad "per-component secrets: $(tr '\n' ';' < "$T/applied.txt")"
+reset; scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1; ls "$T"/pol/consumer-agent-* >/dev/null 2>&1 && bad "per-component groups created without the flag" || ok "per-component groups are opt-in (not created by default)"
+reset; scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >"$T/out" 2>&1 && [ -e "$T/pol/consumer-agent-nervi-read" ] && [ ! -e "$T/pol/consumer-agent-farga-read" ] && ok "--only agent-nervi creates just that token" || bad "--only agent-nervi"
+scripts/setup-openbao-consumer-tokens.sh --only agent-bogus >/dev/null 2>&1 && bad "an unknown component group was accepted" || ok "--only agent-<unknown> is refused"
+
 reset; FAKE_WIDE=1 scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1 && rc=0 || rc=$?
 { [ "$rc" -ne 0 ] && grep -q "too wide" "$T/out" && [ ! -s "$T/applied.txt" ] && [ -s "$T/revoked.txt" ]; } && ok "a too-wide token is rejected, REVOKED, and its Secret is NOT written" || bad "too-wide accepted (rc=$rc, applied=$(cat "$T/applied.txt"))"
 

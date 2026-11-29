@@ -5,8 +5,13 @@
 # -no-default-policy). A failed run shows as a
 # failed Job; if a token ever lapses, re-run the setup script (it creates a new token and updates the Secret) and restart
 # the consumers. Runbook: docs/runbooks/openbao-consumer-tokens.md
-{{- range $t := list (dict "name" "guilhem" "ns" "agents") (dict "name" "agents" "ns" "agents") (dict "name" "jobs" "ns" "agents") (dict "name" "minter" "ns" "occitan-system") }}
-{{- if index $.Values.openbaoTokens.renew.groups $t.name }}
+{{- $tokens := list (dict "name" "guilhem" "ns" "agents") (dict "name" "agents" "ns" "agents") (dict "name" "jobs" "ns" "agents") (dict "name" "minter" "ns" "occitan-system") }}
+{{- /* one renewal CronJob per per-component agent token that was created (openbaoTokens.renew.components), Caissa#117 */}}
+{{- range $c := $.Values.openbaoTokens.renew.components }}
+{{- $tokens = append $tokens (dict "name" (printf "agent-%s" $c) "ns" "agents") }}
+{{- end }}
+{{- range $t := $tokens }}
+{{- if or (hasPrefix "agent-" $t.name) (index $.Values.openbaoTokens.renew.groups $t.name) }}
 ---
 apiVersion: batch/v1
 kind: CronJob
