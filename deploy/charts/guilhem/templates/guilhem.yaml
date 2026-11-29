@@ -237,7 +237,7 @@ spec:
             - name: BAO_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: openbao
+                  name: {{ .Values.openbaoTokenSecret }}
                   key: token
           volumeMounts:
             - name: creds
