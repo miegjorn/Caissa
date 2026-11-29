@@ -23,8 +23,9 @@ mint_installation_token() {
   JWT="${JWT_UNSIGNED}.${JWT_SIGNATURE}"
 
   RESP_FILE=/tmp/gh-app-token-resp.json
-  HTTP_CODE=$(curl -s -o "$RESP_FILE" -w '%{http_code}' -X POST \
-    -H "Authorization: Bearer ${JWT}" \
+  # The JWT goes in a curl config on stdin (`-K -`), never in argv (visible in /proc/<pid>/cmdline) - Caissa#137.
+  # A JWT is base64url + dots, so it needs no quoting in the config.
+  HTTP_CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$JWT" | curl -s -K - -o "$RESP_FILE" -w '%{http_code}' -X POST \
     -H "Accept: application/vnd.github+json" \
     "https://api.github.com/app/installations/${INSTALLATION_ID}/access_tokens" || echo "000")
 
