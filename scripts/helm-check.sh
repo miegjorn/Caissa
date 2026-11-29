@@ -192,6 +192,9 @@ for chart in guilhem component-agents dispatcher; do
 done
 [ "$ac_fail" -eq 0 ] || fail=1
 
+step "seed-secret.sh: --field patches one field and keeps the others; put replaces (stubbed kubectl/bao, offline)"
+if ! scripts/test-seed-secret.sh; then echo "FAIL: seed-secret test" >&2; fail=1; fi
+
 step "element.homeserverBaseUrl: defaults to synapse.publicBaseurl, override changes only Element's base_url (Caissa#139)"
 el_fail=0
 bu() { grep -m1 '"base_url"' | sed -E 's/.*"base_url": *"([^"]*)".*/\1/'; }
