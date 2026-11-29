@@ -41,10 +41,14 @@ case "$1 $2" in
       [ "${BAO_TOKEN:-}" = ROOT-TOKEN-VALUE ] || { echo "capabilities must run as root" >&2; exit 97; }
       if allowed "$(tokof "$4")" "$5"; then echo read; elif [ "${FAKE_EMPTYCAPS:-0}" = 1 ]; then :; else echo deny; fi ;;
   "token revoke") [ "$3" = "-self" ] && echo "revoke-self by ${BAO_TOKEN:-}" >> "$T/revoked.txt" || echo "$*" >> "$T/revoked.txt" ;;
-  "token lookup") acc="$5"; case "$acc" in
-      ACC-GARDIAN) echo "token-gardian" ;;
-      ACC-*) n="${acc#ACC-}"; f="$T/tok/s.NEW-$n"; [ -f "$f" ] && sed -n 's/.*-display-name=\([^ ]*\).*/token-\1/p' "$f" || exit 2 ;;
-      *) exit 2 ;; esac ;;
+  "token lookup") fld="${3#-field=}"; [ "$3" = "-accessor" ] && { fld="${4#-field=}"; acc="$5"; } || acc="$5"
+      [ -n "${FAKE_LOOKUP_ERR:-}" ] && { echo "$FAKE_LOOKUP_ERR" >&2; exit 2; }
+      case "$acc" in
+      ACC-GARDIAN) [ "$fld" = display_name ] && echo "token-gardian" || echo "[gardian-token-store]" ;;
+      ACC-WRONGPOL) [ "$fld" = display_name ] && echo "token-consumer-jobs" || echo "[consumer-agents-read]" ;;
+      ACC-*) n="${acc#ACC-}"; f="$T/tok/s.NEW-$n"; [ -f "$f" ] || { echo "invalid accessor" >&2; exit 2; }
+             if [ "$fld" = display_name ]; then sed -n 's/.*-display-name=\([^ ]*\).*/token-\1/p' "$f"; else echo "[$(sed -n 's/.*-policy=\([^ ]*\).*/\1/p' "$f")]"; fi ;;
+      *) echo "invalid accessor" >&2; exit 2 ;; esac ;;
   "kv get")
       p="${*: -1}"; mp="${p%%/*}"; rest="${p#*/}"; if allowed "${BAO_TOKEN:-}" "$mp/data/$rest"; then [ "${FAKE_UNSEEDED:-0}" = 1 ] && { echo "No value found at $p" >&2; exit 2; } || exit 0
       else echo "Error reading $p: Error making API request. Code: 403. Errors: * permission denied" >&2; exit 2; fi ;;
@@ -94,6 +98,23 @@ reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1
 printf '%s' "ACC-GARDIAN" > "$T/secret.accessor.openbao-token-jobs"
 scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
 { ! grep -q 'ACC-GARDIAN' "$T/revoked.txt" && grep -q 'not ours' "$T/out"; } && ok "a foreign token's accessor in the Secret is NOT revoked" || bad "foreign token revoked"
+
+# a leading "-" is not an accessor ("-self" would be an option); a lookup failure is not "already gone"; the policies must match
+reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1
+printf '%s' "-self" > "$T/secret.accessor.openbao-token-jobs"
+scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
+{ grep -q 'malformed' "$T/out" && ! grep -q -- ' -self' "$T/revoked.txt"; } && ok "an accessor with a leading dash is rejected and never passed to revoke" || bad "leading-dash accessor"
+reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1; first=$(cat "$T/secret.accessor.openbao-token-jobs")
+FAKE_LOOKUP_ERR="Error: permission denied" scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
+{ ! grep -q 'already gone' "$T/out" && grep -q 'could not look up the previous token' "$T/out" && ! grep -q -- "-accessor $first" "$T/revoked.txt"; } && ok "a failed lookup is reported as such (not 'already gone') and nothing is revoked" || bad "lookup failure handling: $(cat "$T/out" | tail -3)"
+reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1
+printf '%s' "ACC-WRONGPOL" > "$T/secret.accessor.openbao-token-jobs"
+scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
+{ grep -q 'not ours' "$T/out" && ! grep -q 'ACC-WRONGPOL' "$T/revoked.txt"; } && ok "a token with our display name but other policies is NOT revoked" || bad "policy match not enforced"
+reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1
+printf '%s' "ACC-99" > "$T/secret.accessor.openbao-token-jobs"
+scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
+grep -q 'already gone' "$T/out" && ok "an explicit 'invalid accessor' answer is reported as already gone" || bad "already-gone case"
 
 reset; FAKE_WIDE=1 scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1 && rc=0 || rc=$?
 { [ "$rc" -ne 0 ] && grep -q "too wide" "$T/out" && [ ! -s "$T/applied.txt" ] && [ -s "$T/revoked.txt" ]; } && ok "a too-wide token is rejected, REVOKED, and its Secret is NOT written" || bad "too-wide accepted (rc=$rc, applied=$(cat "$T/applied.txt"))"
