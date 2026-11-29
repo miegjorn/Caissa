@@ -74,7 +74,7 @@ openbao:
 # ─── Farga ───────────────────────────────────────────────────────────────────
 farga:
   image: ghcr.io/miegjorn/farga
-  imageTag: sha-90ba8da # CI writes sha-<sha> here on every main push
+  imageTag: sha-fedda77 # CI writes sha-<sha> here on every main push
   replicas: 1
   port: 7500
   storage: 5Gi
