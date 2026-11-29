@@ -20,7 +20,32 @@ const STATIC_FILES: &[(&str, &str)] = &[
     ("validate-endpoint.py", AGENT_VALIDATE_ENDPOINT),
 ];
 
-pub async fn run(generation: &str, fondament_path: Option<&str>) -> anyhow::Result<()> {
+/// Only images of our own `caissa` repository may supply the binary baked into the agent image.
+const CAISSA_IMAGE_PREFIX: &str = "ghcr.io/miegjorn/caissa:";
+
+/// `--build-arg CAISSA_IMAGE=...` for the Dockerfile's `ARG CAISSA_IMAGE`, or nothing for the Dockerfile default.
+fn caissa_image_build_args(caissa_image: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let Some(img) = caissa_image else { return Ok(vec![]) };
+    let tag = img.strip_prefix(CAISSA_IMAGE_PREFIX).unwrap_or("");
+    let valid = !tag.is_empty()
+        && tag.len() <= 128
+        && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !tag.starts_with(['.', '-']);
+    if !valid {
+        anyhow::bail!("--caissa-image must be {CAISSA_IMAGE_PREFIX}<tag> (letters, digits, '.', '_', '-'), got '{img}'");
+    }
+    Ok(vec!["--build-arg".into(), format!("CAISSA_IMAGE={img}")])
+}
+
+/// The full `docker build` argument list.
+fn docker_build_args(tag: &str, build_dir: &str, caissa_image: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let mut args = vec!["build".to_string(), "-t".to_string(), tag.to_string()];
+    args.extend(caissa_image_build_args(caissa_image)?);
+    args.push(build_dir.to_string());
+    Ok(args)
+}
+
+pub async fn run(generation: &str, fondament_path: Option<&str>, caissa_image: Option<&str>) -> anyhow::Result<()> {
     let config = load_config()?;
     let fondament = fondament_path
         .unwrap_or(&config.fondament_path)
@@ -46,8 +71,12 @@ pub async fn run(generation: &str, fondament_path: Option<&str>) -> anyhow::Resu
     let tag = format!("caissa-sandbox:{}", generation);
     eprintln!("[caissa] building image: {}", tag);
 
+    let docker_args = docker_build_args(&tag, build_dir.to_str().unwrap(), caissa_image)?;
+    if let Some(img) = caissa_image {
+        eprintln!("[caissa] caissa binary from: {img}");
+    }
     let status = tokio::process::Command::new("docker")
-        .args(["build", "-t", &tag, build_dir.to_str().unwrap()])
+        .args(&docker_args)
         .status()
         .await?;
 
@@ -100,6 +129,42 @@ fn copy_dir_into(src: &Path, dst: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_caissa_image_adds_no_build_arg_and_the_command_is_unchanged() {
+        assert_eq!(
+            docker_build_args("caissa-sandbox:guilhem", "target/ctx", None).unwrap(),
+            ["build", "-t", "caissa-sandbox:guilhem", "target/ctx"]
+        );
+    }
+
+    #[test]
+    fn a_caissa_image_becomes_one_build_arg_before_the_context() {
+        let a = docker_build_args("t", "ctx", Some("ghcr.io/miegjorn/caissa:sha-abc1234")).unwrap();
+        assert_eq!(a, ["build", "-t", "t", "--build-arg", "CAISSA_IMAGE=ghcr.io/miegjorn/caissa:sha-abc1234", "ctx"]);
+    }
+
+    #[test]
+    fn only_our_own_caissa_image_is_accepted() {
+        for bad in [
+            "ghcr.io/evil/caissa:sha-abc1234", "ghcr.io/miegjorn/caissa", "ghcr.io/miegjorn/caissa:", "ghcr.io/miegjorn/caissa:-x",
+            "ghcr.io/miegjorn/caissa:a b", "ghcr.io/miegjorn/caissa:a;b", "ghcr.io/miegjorn/caissa:a@sha256:00", "ghcr.io/miegjorn/caissa-sandbox:x",
+            "docker.io/ghcr.io/miegjorn/caissa:x", "",
+        ] {
+            assert!(caissa_image_build_args(Some(bad)).is_err(), "{bad:?} must be refused");
+        }
+        let long = format!("ghcr.io/miegjorn/caissa:{}", "a".repeat(129));
+        assert!(caissa_image_build_args(Some(&long)).is_err());
+        assert!(caissa_image_build_args(Some("ghcr.io/miegjorn/caissa:latest")).is_ok());
+    }
+
+    /// The Dockerfile must really consume the arg, with the old behaviour as the default.
+    #[test]
+    fn the_dockerfile_takes_its_caissa_binary_from_the_caissa_image_arg() {
+        let lines: Vec<&str> = AGENT_DOCKERFILE.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        assert_eq!(lines[0], "ARG CAISSA_IMAGE=ghcr.io/miegjorn/caissa:latest", "the ARG must precede the first FROM");
+        assert_eq!(lines[1], "FROM ${CAISSA_IMAGE} AS caissabin");
+    }
 
     /// Source paths of every `COPY`/`ADD` that reads from the build context (not `--from=` stages, not URLs).
     fn context_copy_sources(dockerfile: &str) -> Vec<String> {
