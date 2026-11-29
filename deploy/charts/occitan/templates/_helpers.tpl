@@ -217,3 +217,12 @@ data:
     {{ .roomId | quote }} = {{ .agentUrl | quote }}
     {{- end }}
 {{- end }}
+
+{{/* Service type for a component (Caissa#132): LoadBalancer (default, unchanged), ClusterIP or NodePort. Anything else fails the render. */}}
+{{- define "occitan.serviceType" -}}
+{{- $t := default "LoadBalancer" . -}}
+{{- if not (has $t (list "LoadBalancer" "ClusterIP" "NodePort")) -}}
+{{- fail (printf "service.type must be LoadBalancer, ClusterIP or NodePort, got %q" $t) -}}
+{{- end -}}
+{{- $t -}}
+{{- end }}
