@@ -181,11 +181,18 @@ def expect(name, want):
         if re.search(r'[*+]', p.replace("/*", "", 1) if p.endswith("/*") else p):
             raise SystemExit(f"{name}: wildcard in path {p!r}")
 expect("provisioner-read.hcl.tmpl", [("__MOUNT__/data/__ORG__/synapse-admin-token", ["read"])])
+expect("gardian-read.hcl.tmpl", [("__MOUNT__/data/__ORG__/*", ["read"]),
+                                  ("__MOUNT__/metadata/__ORG__/*", ["read", "list"])])
+# the directory must hold exactly these templates: a new broad .hcl.tmpl must be reviewed here, not slip in unchecked
+have = sorted(p.name for p in d.iterdir() if p.is_file())
+want = ["gardian-read.hcl.tmpl", "gardian-token-store.hcl.tmpl", "provisioner-read.hcl.tmpl"]
+if have != want:
+    raise SystemExit(f"policy templates differ from the reviewed set: {have} != {want}")
 expect("gardian-token-store.hcl.tmpl", [("__MOUNT__/data/__PREFIX__/*", ["create", "read", "update"]),
                                          ("__MOUNT__/metadata/__PREFIX__/*", ["read", "list", "delete"])])
 print("ok")
 PY
-then echo "ok: provisioner-read is one exact read-only path; the token store grants exactly create/read/update on data and read/list/delete on metadata"; else echo "FAIL: policy template guard" >&2; fail=1; fi
+then echo "ok: the three policy templates have exactly the reviewed blocks and capabilities, and nothing else is in the directory"; else echo "FAIL: policy template guard" >&2; fail=1; fi
 
 
 step "setup-openbao-kubernetes-auth.sh (stubbed kubectl/bao, offline)"
