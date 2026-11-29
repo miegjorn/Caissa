@@ -19,6 +19,9 @@ enum Commands {
         /// Override the Fondament repo path (default: from caissa.toml or ../Fondament).
         #[arg(long)]
         fondament_path: Option<String>,
+        /// Image the `caissa` binary is copied from, `ghcr.io/miegjorn/caissa:<tag>` (default `:latest`). CI passes the sha tag it just built.
+        #[arg(long)]
+        caissa_image: Option<String>,
     },
     /// Push a built agent image to the configured registry.
     Push {
@@ -197,8 +200,8 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let cfg = caissa_core::config::load_config().unwrap_or_default();
     match cli.command {
-        Commands::Build { generation, fondament_path } => {
-            commands::build::run(&generation, fondament_path.as_deref()).await
+        Commands::Build { generation, fondament_path, caissa_image } => {
+            commands::build::run(&generation, fondament_path.as_deref(), caissa_image.as_deref()).await
         }
         Commands::Push { generation, registry } => {
             commands::push::run(&generation, registry.as_deref()).await

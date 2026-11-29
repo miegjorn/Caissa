@@ -9,9 +9,11 @@
 # Build: caissa build <generation>
 # Run:   caissa spawn <generation> [--project <proj>] [--session <id>]
 
-# Source of the linux caissa binary (built into caissa:latest). Requires caissa:latest
-# to be present in the local image store at build time.
-FROM ghcr.io/miegjorn/caissa:latest AS caissabin
+# Source of the linux caissa binary. CI passes the exact image its own `build` job just pushed
+# (`caissa build guilhem --caissa-image ghcr.io/miegjorn/caissa:sha-<7>`, Caissa#172), so the sha in the guilhem tag really identifies the
+# binary inside; a local build uses :latest, which must then be available (pulled or built) at build time.
+ARG CAISSA_IMAGE=ghcr.io/miegjorn/caissa:latest
+FROM ${CAISSA_IMAGE} AS caissabin
 
 # trixie (glibc 2.39) to match the caissa binary built on rust:1.90-slim/trixie.
 FROM node:20-trixie-slim
