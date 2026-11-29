@@ -14,6 +14,12 @@ openbaoImage: openbao/openbao:2.3.1
 openbaoTokenSecret: openbao
 # Lean CLI image for sidecars that only need the caissa binary (no agent sandbox).
 # CI keeps this current with every push to Caissa main.
+# How the Secret `anthropic` is used (Caissa#124). `api-key` (default): ANTHROPIC_API_KEY (key `api-key`) is required and the OAuth
+# token (key `oauth-token`) optional. `oauth`: the credential is a `claude setup-token` OAuth token under key `oauth-token`
+# (required); `api-key` may be absent. Every `claude` child drops ANTHROPIC_API_KEY when the OAuth token is present.
+anthropic:
+  credentialType: api-key
+
 caissaImage: ghcr.io/miegjorn/caissa:latest
 imagePullSecrets:
   - name: ghcr-creds

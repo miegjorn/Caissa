@@ -141,6 +141,23 @@ done
 check_chart deploy/charts/occitan --set openbaoKubernetesAuth.enabled=true
 [ "$ka_fail" -eq 0 ] || fail=1
 
+step "anthropic.credentialType (Caissa#124): default unchanged, oauth makes the OAuth key required and the API key optional"
+ac_fail=0
+# optional flag of each credential env var, read within that variable's own block ("none" when the line is absent)
+cred_flags() { awk '/- name: /{cur=($3=="ANTHROPIC_API_KEY")?"api":(($3=="CLAUDE_CODE_OAUTH_TOKEN")?"oauth":""); if(cur!="")seen[cur]="none"; next} cur!=""&&/optional:/{seen[cur]=$2} END{for(k in seen)print k":"seen[k]}' | sort -u | tr '\n' ' '; }
+for chart in guilhem component-agents; do
+  d_api="$(helm template ci "deploy/charts/$chart" | cred_flags)"
+  d_oa="$(helm template ci "deploy/charts/$chart" --set anthropic.credentialType=oauth | cred_flags)"
+  case "$d_api" in "api:false oauth:true "|"api:none oauth:true ") echo "ok: $chart default: API key required, OAuth key optional" ;; *) echo "FAIL: $chart default flags are '[$d_api]'" >&2; ac_fail=1 ;; esac
+  [ "$d_oa" = "api:true oauth:false " ] && echo "ok: $chart oauth: API key optional, OAuth key required" || { echo "FAIL: $chart oauth flags are '[$d_oa]'" >&2; ac_fail=1; }
+done
+helm template ci deploy/charts/dispatcher | grep -q ANTHROPIC_CREDENTIAL_TYPE && { echo "FAIL: dispatcher renders ANTHROPIC_CREDENTIAL_TYPE by default" >&2; ac_fail=1; } || echo "ok: dispatcher default render has no ANTHROPIC_CREDENTIAL_TYPE"
+helm template ci deploy/charts/dispatcher --set anthropic.credentialType=oauth | grep -A1 ANTHROPIC_CREDENTIAL_TYPE | grep -q '"oauth"' && echo "ok: dispatcher passes oauth to the Job builder" || { echo "FAIL: dispatcher does not pass oauth" >&2; ac_fail=1; }
+for chart in guilhem component-agents dispatcher; do
+  helm template ci "deploy/charts/$chart" --set anthropic.credentialType=bogus >/dev/null 2>&1 && { echo "FAIL: $chart accepts an unknown credentialType" >&2; ac_fail=1; } || echo "ok: $chart refuses an unknown credentialType"
+done
+[ "$ac_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)
