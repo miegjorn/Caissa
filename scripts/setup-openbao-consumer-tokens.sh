@@ -88,11 +88,38 @@ ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}'
 # Run a command in the OpenBao pod. The token is the FIRST line of stdin (never argv); further stdin goes to the command.
 bao_as() { kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c 'IFS= read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200; '"$*"; }
 bao_cmd() { local tok="$1"; shift; printf '%s\n' "$tok" | bao_as "$@"; }
+# Same, but values are passed as POSITIONAL parameters ("$1", "$2" in the script), never interpolated into the shell text.
+bao_argv() { local tok="$1" script="$2"; shift 2; printf '%s\n' "$tok" | kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c 'IFS= read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200; '"$script" sh "$@"; }
+valid_acc() { [[ "${1:-}" =~ ^[A-Za-z0-9-]+$ ]]; }
 
 caps_acc() { # <accessor> <path> -> capabilities (evaluated by root, so no token travels anywhere)
-  bao_cmd "$ROOT_TOKEN" "bao token capabilities -accessor $1 $2 2>/dev/null" || true
+  valid_acc "$1" || return 0
+  bao_argv "$ROOT_TOKEN" 'bao token capabilities -accessor "$1" "$2" 2>/dev/null' "$1" "$2" || true
 }
-revoke_acc() { bao_cmd "$ROOT_TOKEN" "bao token revoke -accessor $1 >/dev/null 2>&1" || true; }
+revoke_acc() { valid_acc "$1" || return 1; bao_argv "$ROOT_TOKEN" 'bao token revoke -accessor "$1" >/dev/null 2>&1' "$1"; }
+# Revoke the PREVIOUS token recorded in the Secret only if it is a well-formed accessor of a token that is really ours
+# (display name consumer-<group>): a tampered Secret must not make this script revoke someone else's token (e.g. Gardian's).
+revoke_previous() { # <accessor> <group> -> 0 revoked, 1 failed/skipped (message on stderr)
+  local acc="$1" g="$2" dn
+  valid_acc "$acc" || { echo "   warning: the accessor stored in openbao-token-$g is malformed; ignoring it (nothing revoked)" >&2; return 1; }
+  dn="$(bao_argv "$ROOT_TOKEN" 'bao token lookup -accessor -field=display_name "$1" 2>/dev/null' "$acc" || true)"
+  case "$dn" in
+    "consumer-$g"|"token-consumer-$g") revoke_acc "$acc" || { echo "   warning: revoking the previous token failed" >&2; return 1; } ;;
+    "") echo "   note: the previous token is already gone (lookup found nothing); nothing to revoke" >&2; return 1 ;;
+    *) echo "   warning: the accessor stored in openbao-token-$g belongs to a token that is not ours; NOT revoking it" >&2; return 1 ;;
+  esac
+}
+PENDING_ACC=""; PENDING_TOKEN=""
+cleanup() { # runs on every exit path: a new token that was not committed to its Secret must not stay live
+  local rc=$?
+  trap - EXIT INT TERM
+  if [[ -n "$PENDING_ACC" ]]; then revoke_acc "$PENDING_ACC" && echo "   revoked the uncommitted new token (accessor $PENDING_ACC)" >&2 || echo "   WARNING: could not revoke the uncommitted new token (accessor $PENDING_ACC); revoke it by hand" >&2
+  elif [[ -n "$PENDING_TOKEN" ]]; then printf '%s\n' "$PENDING_TOKEN" | bao_as 'bao token revoke -self >/dev/null 2>&1' || echo "   WARNING: could not revoke an uncommitted new token that had no usable accessor" >&2; fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 others_paths() { # <group> -> paths of the other groups that are not also in <group>
   local g="$1" o
   { for o in $ALL_GROUPS; do [[ "$o" == "$g" ]] || group_paths "$o"; done; } | sort -u | grep -vxFf <(group_paths "$g") || true
@@ -108,8 +135,10 @@ for g in $GROUPS_TO_DO; do
   NEW_TOKEN="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"client_token": *"\([^"]*\)".*/\1/p' | head -1)"
   ACCESSOR="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"accessor": *"\([^"]*\)".*/\1/p' | head -1)"
   unset NEW_JSON
-  [[ -n "$NEW_TOKEN" && -n "$ACCESSOR" ]] || { echo "error: could not parse the new token for $g" >&2; [[ -z "$ACCESSOR" ]] || revoke_acc "$ACCESSOR"; exit 1; }
-  abort_g() { echo "error: $1; revoking the new token (accessor $ACCESSOR); NOT writing the Secret" >&2; revoke_acc "$ACCESSOR"; exit 1; }
+  if valid_acc "$ACCESSOR"; then PENDING_ACC="$ACCESSOR"; else ACCESSOR=""; fi
+  PENDING_TOKEN="$NEW_TOKEN"   # lets the exit trap revoke a token whose accessor could not be parsed
+  [[ -n "$NEW_TOKEN" && -n "$ACCESSOR" ]] || { echo "error: could not parse a valid token and accessor for $g" >&2; exit 1; }
+  abort_g() { echo "error: $1; the new token (accessor $ACCESSOR) will be revoked; NOT writing the Secret" >&2; exit 1; }
 
   bad=0
   while IFS= read -r p; do
@@ -119,7 +148,7 @@ for g in $GROUPS_TO_DO; do
   must_deny() { # <path>; an empty answer is a failed check, not a pass
     local c; c="$(caps_acc "$ACCESSOR" "$1")"
     if [[ -z "$c" ]]; then echo "error: [$g] no capabilities answer for $1 (check could not run)" >&2; bad=1
-    elif grep -qwE 'read|create|update|delete|list|sudo' <<<"$c"; then echo "error: [$g] token has [$c] on $1; it must have none (too wide)" >&2; bad=1; fi
+    elif grep -qwE 'read|create|update|delete|list|sudo|patch|scan|root' <<<"$c"; then echo "error: [$g] token has [$c] on $1; it must have none (too wide)" >&2; bad=1; fi
   }
   for forbidden in "$MOUNT/data/_gardian/tokens/by-id/x" "$MOUNT/data/$ORG/anthropic" "$MOUNT/metadata/$ORG" "sys/policy" "$MOUNT/data/$ORG"; do must_deny "$forbidden"; done
   while IFS= read -r p; do [[ -n "$p" ]] && must_deny "$MOUNT/data/$ORG/$p"; done < <(others_paths "$g")
@@ -137,8 +166,10 @@ for g in $GROUPS_TO_DO; do
   # Server-side apply: client-side apply would copy the token into the last-applied-configuration annotation.
   if ! kubectl create secret generic "openbao-token-$g" -n "$ns" --from-file=token=<(printf '%s' "$NEW_TOKEN") --from-file=accessor=<(printf '%s' "$ACCESSOR") --dry-run=client -o yaml \
        | kubectl apply --server-side --force-conflicts -f - >/dev/null; then abort_g "could not apply Secret openbao-token-$g"; fi
-  unset NEW_TOKEN
-  if [[ -n "$OLD_ACCESSOR" && "$OLD_ACCESSOR" != "$ACCESSOR" ]]; then revoke_acc "$OLD_ACCESSOR"; echo "   previous token (accessor $OLD_ACCESSOR) revoked"; fi
+  unset NEW_TOKEN; PENDING_ACC=""; PENDING_TOKEN=""   # committed: the exit trap must not revoke it
+  if [[ -n "$OLD_ACCESSOR" && "$OLD_ACCESSOR" != "$ACCESSOR" ]]; then
+    revoke_previous "$OLD_ACCESSOR" "$g" && echo "   previous token (accessor $OLD_ACCESSOR) revoked"
+  fi
   echo "   Secret openbao-token-$g applied in $ns; accessor $ACCESSOR (stored in the Secret). Restart the consumers: env from a Secret is read at pod start."
 done
 unset ROOT_TOKEN

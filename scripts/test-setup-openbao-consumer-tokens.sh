@@ -40,7 +40,11 @@ case "$1 $2" in
       [ "$3" = "-accessor" ] || { echo "capabilities without -accessor: a token would be in argv" >&2; exit 98; }
       [ "${BAO_TOKEN:-}" = ROOT-TOKEN-VALUE ] || { echo "capabilities must run as root" >&2; exit 97; }
       if allowed "$(tokof "$4")" "$5"; then echo read; elif [ "${FAKE_EMPTYCAPS:-0}" = 1 ]; then :; else echo deny; fi ;;
-  "token revoke") echo "$*" >> "$T/revoked.txt" ;;
+  "token revoke") [ "$3" = "-self" ] && echo "revoke-self by ${BAO_TOKEN:-}" >> "$T/revoked.txt" || echo "$*" >> "$T/revoked.txt" ;;
+  "token lookup") acc="$5"; case "$acc" in
+      ACC-GARDIAN) echo "token-gardian" ;;
+      ACC-*) n="${acc#ACC-}"; f="$T/tok/s.NEW-$n"; [ -f "$f" ] && sed -n 's/.*-display-name=\([^ ]*\).*/token-\1/p' "$f" || exit 2 ;;
+      *) exit 2 ;; esac ;;
   "kv get")
       p="${*: -1}"; mp="${p%%/*}"; rest="${p#*/}"; if allowed "${BAO_TOKEN:-}" "$mp/data/$rest"; then [ "${FAKE_UNSEEDED:-0}" = 1 ] && { echo "No value found at $p" >&2; exit 2; } || exit 0
       else echo "Error reading $p: Error making API request. Code: 403. Errors: * permission denied" >&2; exit 2; fi ;;
@@ -79,6 +83,17 @@ grep -E 's\.NEW-' "$T/out" && bad "a token was printed in the script output" || 
 reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1; first=$(cat "$T/secret.accessor.openbao-token-jobs")
 scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1; second=$(cat "$T/secret.accessor.openbao-token-jobs")
 { [ "$first" != "$second" ] && grep -q -- "-accessor $first" "$T/revoked.txt" && ! grep -q -- "-accessor $second" "$T/revoked.txt"; } && ok "a re-run revokes the previous token recorded in the Secret, not the new one" || bad "previous token not revoked ($first -> $second): $(cat "$T/revoked.txt")"
+
+# a tampered Secret must not execute code in the OpenBao pod or revoke a foreign token
+reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1
+printf '%s' "ACC-1; touch $T/PWNED" > "$T/secret.accessor.openbao-token-jobs"
+scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 && rc=0 || rc=$?
+{ [ ! -e "$T/PWNED" ] && ! grep -q 'PWNED' "$T/revoked.txt" && grep -q 'malformed' "$T/out"; } && ok "a malicious accessor in the Secret is not executed, not revoked, and is reported" || bad "malicious accessor handled badly (PWNED=$([ -e "$T/PWNED" ] && echo yes || echo no))"
+[ "$rc" -eq 0 ] && ok "a malformed stored accessor does not fail the run (the new token is still committed)" || bad "run failed on a malformed accessor (rc=$rc)"
+reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1
+printf '%s' "ACC-GARDIAN" > "$T/secret.accessor.openbao-token-jobs"
+scripts/setup-openbao-consumer-tokens.sh --only jobs >"$T/out" 2>&1 || true
+{ ! grep -q 'ACC-GARDIAN' "$T/revoked.txt" && grep -q 'not ours' "$T/out"; } && ok "a foreign token's accessor in the Secret is NOT revoked" || bad "foreign token revoked"
 
 reset; FAKE_WIDE=1 scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1 && rc=0 || rc=$?
 { [ "$rc" -ne 0 ] && grep -q "too wide" "$T/out" && [ ! -s "$T/applied.txt" ] && [ -s "$T/revoked.txt" ]; } && ok "a too-wide token is rejected, REVOKED, and its Secret is NOT written" || bad "too-wide accepted (rc=$rc, applied=$(cat "$T/applied.txt"))"

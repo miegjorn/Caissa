@@ -537,7 +537,7 @@ const OPENBAO_IMAGE: &str = "openbao/openbao:2.3.1";
 
 /// Name of the Secret (key `token`) holding the OpenBao token the fetch-tokens initContainer uses. Defaults to the
 /// legacy ROOT-token Secret `openbao`; the dispatcher chart sets `OPENBAO_TOKEN_SECRET` to the scoped, read-only
-/// `openbao-token-agents` (Caissa#86). A blank value means the default.
+/// `openbao-token-jobs` (Caissa#86; the dispatched Jobs read only gitlab and github-app, never the Matrix passwords). A blank value means the default.
 fn openbao_token_secret() -> String {
     openbao_token_secret_from(std::env::var("OPENBAO_TOKEN_SECRET").ok().as_deref())
 }
