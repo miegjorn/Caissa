@@ -127,12 +127,10 @@ argocd repo add https://github.com/miegjorn/Caissa.git \
 
 ### 3d. Bootstrap the root app
 
-```bash
-kubectl apply -f deploy/argocd/project.yaml
-kubectl apply -f deploy/argocd/root-app.yaml
-```
-
-ArgoCD discovers `deploy/argocd/apps/occitan.yaml` and `deploy/argocd/apps/guilhem.yaml` and syncs both automatically. From this point on, every push to the Caissa repo triggers a rollout of the relevant services.
+The GitOps root lives in the **Occitan** repo (`bootstrap/argocd-bootstrap.sh`; Occitan is the single root since miegjorn/Occitan#48).
+Caissa no longer ships a root app or an AppProject (Caissa#129); do not apply anything from `deploy/argocd/` except
+`resource-limits.yaml`. Run Occitan's bootstrap, then ArgoCD syncs the `occitan`, `guilhem`, `minio`, `fondament`, `nervi` and `corrier`
+Applications from there. From this point on, every push to the Caissa repo triggers a rollout of the relevant services.
 
 Watch the sync:
 ```bash
