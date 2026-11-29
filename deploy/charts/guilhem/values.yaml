@@ -7,6 +7,11 @@ generation: guilhem
 # reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
 # the occitan chart's openbao.image.
 openbaoImage: openbao/openbao:2.3.1
+# Secret (key `token`) holding the OpenBao token the `fetch-tokens` initContainers use. Default `openbao` is the ROOT
+# token (legacy). Set it to the scoped, read-only token created by scripts/setup-openbao-consumer-tokens.sh
+# (Caissa#86): `openbao-token-guilhem` for this chart, `openbao-token-agents` for component-agents and the dispatcher.
+# Runbook: docs/runbooks/openbao-consumer-tokens.md
+openbaoTokenSecret: openbao
 # Lean CLI image for sidecars that only need the caissa binary (no agent sandbox).
 # CI keeps this current with every push to Caissa main.
 caissaImage: ghcr.io/miegjorn/caissa:latest

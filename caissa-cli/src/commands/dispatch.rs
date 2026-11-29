@@ -535,7 +535,22 @@ echo "tokens + git creds written to /creds"
 /// `openbaoImage` in the guilhem/component-agents charts and `openbao.image` in the occitan chart.
 const OPENBAO_IMAGE: &str = "openbao/openbao:2.3.1";
 
+/// Name of the Secret (key `token`) holding the OpenBao token the fetch-tokens initContainer uses. Defaults to the
+/// legacy ROOT-token Secret `openbao`; the dispatcher chart sets `OPENBAO_TOKEN_SECRET` to the scoped, read-only
+/// `openbao-token-agents` (Caissa#86). A blank value means the default.
+fn openbao_token_secret() -> String {
+    openbao_token_secret_from(std::env::var("OPENBAO_TOKEN_SECRET").ok().as_deref())
+}
+
+fn openbao_token_secret_from(configured: Option<&str>) -> String {
+    configured.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("openbao").to_string()
+}
+
 fn fetch_tokens_init_container() -> Container {
+    fetch_tokens_init_container_with(&openbao_token_secret())
+}
+
+fn fetch_tokens_init_container_with(token_secret: &str) -> Container {
     Container {
         name: "fetch-tokens".into(),
         image: Some(OPENBAO_IMAGE.into()),
@@ -546,7 +561,7 @@ fn fetch_tokens_init_container() -> Container {
             name: "BAO_TOKEN".into(),
             value_from: Some(EnvVarSource {
                 secret_key_ref: Some(SecretKeySelector {
-                    name: Some("openbao".into()),
+                    name: Some(token_secret.into()),
                     key: "token".into(),
                     optional: None,
                 }),
@@ -1000,5 +1015,31 @@ mod tests {
         assert_eq!(r.name.as_deref(), Some("farga-write-token"));
         assert_eq!(r.key, "token");
         assert_eq!(r.optional, Some(true), "a missing Secret must not stop the Job from starting");
+    }
+
+    #[test]
+    fn openbao_token_secret_defaults_to_the_legacy_root_secret() {
+        assert_eq!(openbao_token_secret_from(None), "openbao");
+        assert_eq!(openbao_token_secret_from(Some("")), "openbao");
+        assert_eq!(openbao_token_secret_from(Some("  \n")), "openbao");
+    }
+
+    #[test]
+    fn openbao_token_secret_can_be_pointed_at_the_scoped_token() {
+        assert_eq!(openbao_token_secret_from(Some("openbao-token-agents")), "openbao-token-agents");
+        assert_eq!(openbao_token_secret_from(Some(" openbao-token-agents\n")), "openbao-token-agents");
+    }
+
+    #[test]
+    fn fetch_tokens_init_container_reads_its_token_from_the_configured_secret() {
+        for (secret, expected) in [("openbao", "openbao"), ("openbao-token-agents", "openbao-token-agents")] {
+            let c = fetch_tokens_init_container_with(secret);
+            let env = c.env.expect("env");
+            let bao = env.iter().find(|e| e.name == "BAO_TOKEN").expect("BAO_TOKEN");
+            let r = bao.value_from.as_ref().unwrap().secret_key_ref.as_ref().unwrap();
+            assert_eq!(r.name.as_deref(), Some(expected));
+            assert_eq!(r.key, "token");
+            assert!(bao.value.is_none(), "the token must come from a Secret, never a literal");
+        }
     }
 }

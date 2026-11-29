@@ -15,6 +15,8 @@ on:
       - 'scripts/*gardian-token-store.sh'
       - 'scripts/*gardian-networkpolicy.sh'
       - 'scripts/*farga-token-secrets.sh'
+      - 'scripts/*openbao-consumer-tokens.sh'
+      - 'scripts/init-openbao.sh'
       - '.github/workflows/helm-check.yml'
 
 permissions:
