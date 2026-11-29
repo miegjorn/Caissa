@@ -285,6 +285,9 @@ s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=htt
 step "ci-pin-images.sh: retry redoes all edits, an older build cannot overwrite a newer pin (local bare repo, offline)"
 if ! scripts/test-ci-pin-images.sh; then echo "FAIL: ci-pin-images test" >&2; fail=1; fi
 
+step "pin-image composite action: ordered, race-safe pin (Caissa#163)"
+if ! scripts/test-pin-image-action.sh; then echo "FAIL: pin-image action test" >&2; fail=1; fi
+
 step "ArgoCD sync-waves inside the occitan chart: every resource annotated, dependency order respected, no wave waits on a LoadBalancer Service (Caissa#146)"
 sw_fail=0
 for flags in "" "--set authentik.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true --set openbaoTokens.enabled=true --set gardian.networkPolicy.enabled=true --set openbaoKubernetesAuth.enabled=true --set fargaOptimizer.enabled=true"; do

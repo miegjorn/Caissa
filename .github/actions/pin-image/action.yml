@@ -1,0 +1,52 @@
+name: Pin an image tag in Caissa
+description: >-
+  Ordered, race-safe pin of a service image tag into a Caissa values file (Caissa#163). Run it from a checkout of Caissa's
+  main. Callers MUST add job-level `concurrency: {group: update-caissa-<service>, cancel-in-progress: false}`: an action
+  cannot set it. Never overwrites a newer pin; fails (never overwrites) when the pinned commit is unknown.
+inputs:
+  service-repo:
+    description: owner/name of the service repo whose build is pinned (used for the compare API)
+    default: ${{ github.repository }}
+  sha:
+    description: full commit sha of the build
+    default: ${{ github.sha }}
+  values-path:
+    description: dotted path of the scalar to pin in the values file, e.g. farga.imageTag or imageTag
+    required: true
+  values-file:
+    description: values file relative to the Caissa checkout, e.g. deploy/charts/occitan/values.yaml
+    required: true
+  commit-scope:
+    description: conventional-commit scope, e.g. farga (commit "chore(farga): deploy sha-<7>")
+    required: true
+  value-template:
+    description: value to write; %s is the 7-character sha
+    default: sha-%s
+  working-directory:
+    description: the Caissa checkout
+    default: .
+  attempts:
+    description: push attempts (a lost race restarts from Caissa's current main)
+    default: "5"
+  allow-unknown-pin:
+    description: "true = a pinned value that is not a commit of the service repo (or has no sha) may be overwritten (first pin of a placeholder)"
+    default: "false"
+  github-token:
+    description: token for the compare API on the service repo
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PIN_SERVICE_REPO: ${{ inputs.service-repo }}
+        PIN_SHA: ${{ inputs.sha }}
+        PIN_VALUES_PATH: ${{ inputs.values-path }}
+        PIN_FILE: ${{ inputs.values-file }}
+        PIN_SCOPE: ${{ inputs.commit-scope }}
+        PIN_VALUE_TEMPLATE: ${{ inputs.value-template }}
+        PIN_ATTEMPTS: ${{ inputs.attempts }}
+        PIN_ALLOW_UNKNOWN: ${{ inputs.allow-unknown-pin == 'true' && '1' || '0' }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: bash "${{ github.action_path }}/pin.sh"
