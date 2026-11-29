@@ -5,7 +5,8 @@
 {{- if and .Values.openbaoTokenPerComponent (eq .Values.openbaoJobsTokenSecret "openbao") }}
 {{- fail "openbaoTokenPerComponent=true needs openbaoJobsTokenSecret set to the scoped jobs token (e.g. openbao-token-jobs): with the default `openbao` the issue-sync/ingest CronJobs would keep using the ROOT token" }}
 {{- end }}
-{{- range .Values.agents }}
+{{- range $idx, $agent := .Values.agents }}
+{{- with $agent }}
 ---
 # ── {{ .name }} component agent ──────────────────────────────────────────────
 {{ include "component-agents.configmap" (dict "Values" $.Values "name" .name) }}
@@ -194,7 +195,8 @@ metadata:
     app.kubernetes.io/part-of: occitan
     occitan/component: {{ .name }}
 spec:
-  schedule: "0 6 * * *"
+  schedule: {{ include "component-agents.schedule" (dict "schedule" $.Values.cronjobs.issueSync.schedule "idx" $idx "stagger" $.Values.cronjobs.stagger) | quote }}
+  suspend: {{ $.Values.cronjobs.issueSync.suspend }}
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
@@ -230,12 +232,11 @@ spec:
                   mountPath: /creds
           containers:
             - name: issue-sync
-              image: {{ $.Values.issueSyncImage }}
+              image: {{ default $.Values.image $.Values.issueSyncImage }}
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c"]
               args:
                 - |
-                  apt-get update -q && apt-get install -y gh curl python3
                   [ -f /creds/tokens.env ] && . /creds/tokens.env
                   set -eu
                   COMPONENT="{{ .name }}"
@@ -294,7 +295,9 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
 {{- end }}
-{{- range $.Values.agents }}
+{{- end }}
+{{- range $idx, $agent := $.Values.agents }}
+{{- with $agent }}
 ---
 # Weekly code scan + doc reconciliation for {{ .name }}.
 # Fires Sunday 02:00 UTC — before Monday 04:00 Cartulari harvest so any README
@@ -309,7 +312,8 @@ metadata:
     app.kubernetes.io/part-of: occitan
     occitan/component: {{ .name }}
 spec:
-  schedule: "0 2 * * 0"
+  schedule: {{ include "component-agents.schedule" (dict "schedule" $.Values.cronjobs.scan.schedule "idx" $idx "stagger" $.Values.cronjobs.stagger) | quote }}
+  suspend: {{ $.Values.cronjobs.scan.suspend }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 2
   failedJobsHistoryLimit: 2
@@ -359,7 +363,8 @@ metadata:
     app.kubernetes.io/part-of: occitan
     occitan/component: {{ .name }}
 spec:
-  schedule: "0 3 * * 0"
+  schedule: {{ include "component-agents.schedule" (dict "schedule" $.Values.cronjobs.ingest.schedule "idx" $idx "stagger" $.Values.cronjobs.stagger) | quote }}
+  suspend: {{ $.Values.cronjobs.ingest.suspend }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 2
   failedJobsHistoryLimit: 2
@@ -457,4 +462,5 @@ spec:
             - name: creds
               emptyDir:
                 medium: Memory
+{{- end }}
 {{- end }}

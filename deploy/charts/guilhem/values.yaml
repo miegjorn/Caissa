@@ -9,6 +9,7 @@ generation: guilhem
 openbaoImage: openbao/openbao:2.3.1
 # Secret (key `token`) holding the OpenBao token the `fetch-tokens` initContainers use. Default `openbao` is the ROOT
 # token (legacy). Set it to the scoped, read-only token created by scripts/setup-openbao-consumer-tokens.sh
+# UNHARDENED DEFAULT: `openbao` is the ROOT OpenBao token; see docs/runbooks/agent-tier-bringup.md to switch.
 # (Caissa#86): `openbao-token-guilhem` for this chart, `openbao-token-agents` (+ `openbao-token-jobs` for its CronJobs) for component-agents, and `openbao-token-jobs` for the dispatcher.
 # Runbook: docs/runbooks/openbao-consumer-tokens.md
 openbaoTokenSecret: openbao
