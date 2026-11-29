@@ -194,7 +194,6 @@ mod tests {
             farga_mcp_url: String::new(),
             chronicle_model: String::new(),
             matrix_model: String::new(),
-            amassada_url: String::new(),
             dispatcher_mcp_url: String::new(),
             charradissa_mcp_url: String::new(),
             nervi_mcp_url: String::new(),

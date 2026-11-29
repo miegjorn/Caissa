@@ -6,7 +6,7 @@ This guide takes you from a bare macOS machine to a running Occitan stack with G
 
 ```
 kind (local Kubernetes)
-├── occitan-system      Gardian · Farga · Amassada · Charradissa · Synapse · Postgres · Element
+├── occitan-system      Gardian · Farga · Charradissa · Synapse · Postgres · Element
 ├── agents              Guilhem (always-on, stateless, wired to Farga + Matrix)
 └── argocd              ArgoCD · Argo Workflows
 ```
@@ -19,7 +19,7 @@ The domain `occitane.guilhem` is the Matrix homeserver name. It is permanent —
 
 - macOS with [Homebrew](https://brew.sh) installed
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) running
-- An `ANTHROPIC_API_KEY` (Amassada and Charradissa need it)
+- An `ANTHROPIC_API_KEY` (Charradissa needs it)
 - (Optional) An `XAI_API_KEY` for Grok complementary support in dispatched agents / Guilhem tasks (when MODEL starts with "grok")
 
 ---
@@ -148,16 +148,17 @@ argocd app get guilhem
 
 ### 3e. Build and load the service images (local kind)
 
-The four Rust services (`gardian`, `farga`, `amassada`, `charradissa`) deploy with
+The three Rust services (`gardian`, `farga`, `charradissa`) deploy with
 `imagePullPolicy: Never` — the chart expects the images to be **present on the kind node**,
 not pulled from a registry. Build them locally and load them in. The service repos must sit
-as siblings of `Caissa` (`../Gardian`, `../Farga`, `../Amassada`, `../Charradissa`):
+as siblings of `Caissa` (`../Gardian`, `../Farga`, `../Amassada`, `../Charradissa`; Amassada is not deployed
+itself — `amassada-server` was retired on 2026-07-04 — but Charradissa builds against its library crate):
 
 ```bash
 cd ..   # parent dir holding all the repos
 
-# gardian / farga / amassada build straight from their repo root
-for s in gardian:Gardian farga:Farga amassada:Amassada; do
+# gardian / farga build straight from their repo root
+for s in gardian:Gardian farga:Farga; do
   svc=${s%%:*}; repo=${s##*:}
   docker build -t "ghcr.io/miegjorn/${svc}:latest" "$repo"
   kind load docker-image "ghcr.io/miegjorn/${svc}:latest" --name occitan
@@ -193,7 +194,7 @@ that inject env need), **initialising OpenBao** (4b, one-shot after fresh deploy
 kubectl create namespace occitan-system
 kubectl create namespace agents
 
-# Anthropic API key — consumed directly via env by Amassada/Charradissa/Guilhem.
+# Anthropic API key — consumed directly via env by Charradissa/Guilhem.
 # (Also seeded into OpenBao below; this env copy is the bootstrap until everything
 # resolves through Gardian.)
 # (bash only: `<(...)` passes the key to kubectl as a file descriptor, so it never appears in a command line.)
@@ -286,11 +287,11 @@ k8s secret), then `seed-secret.sh` for each secret.
 All six occitan-system services should report `1/1 Running`:
 
 ```bash
-kubectl get pods -n occitan-system   # gardian, farga, amassada, charradissa, synapse, element, postgres
+kubectl get pods -n occitan-system   # gardian, farga, charradissa, synapse, element, postgres
 kubectl get pods -n agents           # dispatcher (+ guilhem once enabled)
 ```
 
-The four Rust services (gardian, farga, amassada, charradissa) expose `GET /health`;
+The three Rust services (gardian, farga, charradissa) expose `GET /health`;
 readiness probes use `httpGet /health`. Confirm a service is up:
 ```bash
 kubectl port-forward svc/farga -n occitan-system 7500:7500 &
@@ -357,7 +358,6 @@ Trigger a manual build of all services (first time only):
 ```bash
 argo submit deploy/workflows/ci-pipeline.yaml -n argo -p service=gardian -p registry=ghcr.io/miegjorn --wait
 argo submit deploy/workflows/ci-pipeline.yaml -n argo -p service=farga   -p registry=ghcr.io/miegjorn --wait
-argo submit deploy/workflows/ci-pipeline.yaml -n argo -p service=amassada -p registry=ghcr.io/miegjorn --wait
 argo submit deploy/workflows/ci-pipeline.yaml -n argo -p service=charradissa -p registry=ghcr.io/miegjorn --wait
 ```
 
