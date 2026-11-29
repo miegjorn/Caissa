@@ -187,6 +187,7 @@ print("ok")
 PY
 then echo "ok: provisioner-read is one exact read-only path; the token store grants exactly create/read/update on data and read/list/delete on metadata"; else echo "FAIL: policy template guard" >&2; fail=1; fi
 
+
 step "setup-openbao-kubernetes-auth.sh (stubbed kubectl/bao, offline)"
 if ! scripts/test-setup-openbao-kubernetes-auth.sh; then echo "FAIL: setup-openbao-kubernetes-auth test" >&2; fail=1; fi
 
