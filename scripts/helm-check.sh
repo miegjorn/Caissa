@@ -137,5 +137,8 @@ if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardi
 step "verify-farga-token-secrets.sh never prints a secret (stubbed kubectl, offline)"
 if ! scripts/test-verify-farga-token-secrets.sh; then echo "FAIL: verify-farga-token-secrets test" >&2; fail=1; fi
 
+step "OpenBao scripts keep tokens out of command lines (stubbed kubectl, offline)"
+if ! scripts/test-tokens-off-argv.sh; then echo "FAIL: tokens-off-argv test" >&2; fail=1; fi
+
 if [ "$fail" -ne 0 ]; then echo; echo "helm-check: FAILED" >&2; exit 1; fi
 echo; echo "helm-check: all good"
