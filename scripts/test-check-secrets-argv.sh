@@ -7,7 +7,8 @@ fail=0
 case_() { # <expect: bad|ok> <relative path> <content> <label>
   rm -rf "$T/r"; mkdir -p "$T/r/scripts" "$T/r/docs" "$T/r/deploy" "$T/r/.github/workflows"
   mkdir -p "$(dirname "$T/r/$2")"; printf '%b' "$3" > "$T/r/$2"
-  if python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1; then got=ok; else got=bad; fi
+  rc=0; python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || rc=$?
+  case "$rc" in 0) got=ok ;; 1) got=bad ;; *) got="error(exit $rc)" ;; esac   # `bad` means exit 1 exactly: a crash or an unscannable tree is not a detection
   [ "$got" = "$1" ] && echo "ok:   $4" || { echo "FAIL: $4 (expected $1, got $got)" >&2; fail=1; }
 }
 case_ ok  scripts/a.sh 'echo hello\n' "a clean script passes"
@@ -70,8 +71,45 @@ if [ "$(id -u)" -ne 0 ]; then
   rc=0; python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 2 ] && echo "ok:   an unreadable file is reported (exit 2), not skipped" || { echo "FAIL: an unreadable file was skipped silently" >&2; fail=1; }
   chmod 600 "$T/r/scripts/a.sh"
 fi
-# a very long line must not take quadratic time
-rm -rf "$T/r"; mkdir -p "$T/r/scripts"; python3 -c 'print("curl " + "-s " * 6000)' > "$T/r/scripts/a.sh"
-start=$(date +%s); python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || true; took=$(( $(date +%s) - start ))
-[ "$took" -le 3 ] && echo "ok:   a 20k-character curl line is scanned in ${took}s (linear)" || { echo "FAIL: a long curl line took ${took}s" >&2; fail=1; }
+# --- round 2b: quoted and glued commands (these were caught by the first guard and must keep being caught)
+case_ bad scripts/a.sh "sh -c 'curl -u a:b https://x'\n" "sh -c 'curl -u …'"
+case_ bad scripts/a.sh "kubectl exec p -- sh -c \"curl -H 'Authorization: Bearer \$T' https://x\"\n" "kubectl exec -- sh -c \"curl -H 'Authorization…'\""
+case_ bad deploy/a.yaml 'command: ["sh","-c","curl -u a:b https://x"]\n' "a YAML array command with curl -u"
+case_ bad .github/workflows/w.yml 'steps:\n  - run: "curl -u a:b https://x"\n' "run: \"curl -u …\""
+case_ bad scripts/a.sh 'foo;curl -u a:b https://x\n' "foo;curl -u (glued after a separator)"
+case_ bad scripts/a.sh '\\curl -u a:b https://x\n' "\\curl -u"
+case_ bad scripts/a.sh '/usr/bin/curl -u a:b https://x\n' "/usr/bin/curl -u"
+case_ bad scripts/a.sh 'bash --login -x run.sh\n' "bash --login -x"
+case_ bad scripts/a.sh 'bash -o xtrace x.sh\n' "bash -o xtrace"
+case_ bad scripts/a.sh "curl -H \$'Authorization: Bearer x' https://x\n" "curl -H \$'Authorization…'"
+case_ bad scripts/a.sh "curl -H ' Authorization: Bearer x' https://x\n" "curl -H ' Authorization…' (leading space)"
+case_ bad scripts/a.sh 'docker login ghcr.io -u me -ppw\n' "docker login -ppw"
+case_ bad scripts/a.sh 'podman login ghcr.io -u me -p pw\n' "podman login -p"
+case_ bad scripts/a.sh 'x --api-key=abc\n' "--api-key=value"
+case_ bad scripts/a.sh 'x --apikey abc\n' "--apikey value"
+case_ bad scripts/a.sh 'x --secret abc\n' "--secret value"
+case_ bad deploy/a.yaml 'command: ["x", "--client-secret", "$(X)"]\n' "a YAML array --client-secret"
+case_ bad deploy/a.yaml 'args:\n  - --client-secret\n  - $(X)\n' "a YAML list --client-secret then its value"
+case_ ok  scripts/a.sh 'curl -sS https://x | python3 -c "print(1)"\n' "an unrelated pipeline is clean"
+case_ bad docs/a.md '````bash\n```\ncurl -u a:b h\n```\n````\n' "a nested fence does not end the outer block early"
+# a directory that cannot be listed must be reported, not skipped
+if [ "$(id -u)" -ne 0 ]; then
+  rm -rf "$T/r"; mkdir -p "$T/r/scripts/sub"; echo 'echo hi' > "$T/r/scripts/sub/a.sh"; chmod 000 "$T/r/scripts/sub"
+  rc=0; python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || rc=$?; chmod 755 "$T/r/scripts/sub"
+  [ "$rc" -eq 2 ] && echo "ok:   an unlistable subdirectory is reported (exit 2), not skipped" || { echo "FAIL: an unlistable subdirectory was skipped (exit $rc)" >&2; fail=1; }
+fi
+rm -rf "$T/r"; mkdir -p "$T/r/other"
+rc=0; python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && echo "ok:   a root with none of the scanned directories exits 2" || { echo "FAIL: an empty root exited $rc" >&2; fail=1; }
+# timing: every construct that is scanned per token must stay linear (hard bound, 20k-100k characters)
+timed() { # <label> <python expression producing the file> <max seconds>
+  rm -rf "$T/r"; mkdir -p "$T/r/scripts"; python3 -c "$2" > "$T/r/scripts/a.sh"
+  start=$(date +%s); python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || true; took=$(( $(date +%s) - start ))
+  [ "$took" -le "$3" ] && echo "ok:   $1 scans in ${took}s (<= $3s)" || { echo "FAIL: $1 took ${took}s (limit $3s)" >&2; fail=1; }
+}
+timed "100k characters of repeated 'curl x '" 'print("curl x " * 15000)' 3
+timed "100k characters of repeated 'docker login '" 'print("docker login " * 7500)' 3
+timed "100k characters of repeated 'set '" 'print("set " * 25000)' 3
+timed "100k characters of repeated 'bash -c '" 'print("bash -c " * 12000)' 3
+timed "100k characters of repeated '--x-token '" 'print("--x-token y " * 8000)' 3
 [ "$fail" -eq 0 ] && echo "check-secrets-argv self-test: all good" || { echo "check-secrets-argv self-test: FAILED" >&2; exit 1; }

@@ -22,7 +22,7 @@ cat > "$T/bin/bao" <<'STUB'
 echo "bao $*" >> "$T/bao.log"
 sub="$2"; path="${3#secret/}"; d="$T/kv/$path"
 case "$sub" in
-  get) [ -n "${FAKE_GET_RC:-}" ] && { echo "${FAKE_GET_MSG:-Error reading $path: Code: 403. permission denied}" >&2; exit "$FAKE_GET_RC"; }
+  get) [ -n "${FAKE_GET_RC:-}" ] && { echo "${FAKE_GET_MSG-Error reading $path: Code: 403. permission denied}" >&2; exit "$FAKE_GET_RC"; }
        [ -d "$d" ] || { echo "No value found at $path" >&2; exit 2; } ;;
   put) cas=""; [ "$3" = "-cas=0" ] && { cas=0; path="${4#secret/}"; d="$T/kv/$path"; shift; }
        in="$(cat)"; f="${4%=-}"; [ "$cas" = 0 ] && [ -d "$d" ] && { echo "check-and-set parameter did not match the current version" >&2; exit 2; }
@@ -51,6 +51,11 @@ FAKE_GET_RC=1 seed OAT occitan/anthropic --field oauth-token && bad "patch proce
 # rc 2 with an "Error reading" message (403/sealed/unreachable) is NOT "missing"
 reset; seed KEEPME occitan/anthropic; FAKE_GET_RC=2 seed OAT occitan/anthropic --field oauth-token --create && bad "an 'Error reading' rc 2 was treated as missing" \
   || { [ ! -e "$T/kv/occitan/anthropic/oauth-token" ] && grep -q 'could not tell whether' "$T/out" && ok "rc 2 with 'Error reading' is not 'missing': nothing written, clear message"; } || bad "rc2 Error-reading handling: $(cat "$T/out")"
+# rc 2 with EMPTY stderr and rc 127 (bao missing) are not "missing" either
+reset; seed KEEPME occitan/anthropic; FAKE_GET_RC=2 FAKE_GET_MSG="" seed OAT occitan/anthropic --field oauth-token --create && bad "rc 2 with empty stderr was treated as missing" \
+  || { [ ! -e "$T/kv/occitan/anthropic/oauth-token" ] && grep -q 'could not tell whether' "$T/out" && ok "rc 2 with empty stderr is not 'missing'"; } || bad "rc2-empty handling: $(cat "$T/out")"
+FAKE_GET_RC=127 FAKE_GET_MSG="sh: bao: not found" seed OAT occitan/anthropic --field oauth-token --create && bad "rc 127 was treated as missing" \
+  || { [ ! -e "$T/kv/occitan/anthropic/oauth-token" ] && ok "rc 127 (bao not found) is not 'missing'"; } || bad "rc127 handling"
 # --create can never overwrite: with the secret present the stub's check-and-set refuses a put -cas=0 (simulated race: get said missing)
 reset; seed KEEP occitan/race; FAKE_GET_RC=2 FAKE_GET_MSG="No value found at secret/occitan/race" seed NEW occitan/race --field other --create && bad "create overwrote an existing secret" || { [ "$(cat "$T/kv/occitan/race/value")" = KEEP ] && ok "--create uses check-and-set: it cannot overwrite an existing secret even if the existence check says missing"; } || bad "cas"
 reset; seed X occitan/new --field token && bad "patching a missing secret succeeded" || { [ ! -d "$T/kv/occitan/new" ] && grep -q 'does not exist yet; use --create' "$T/out" && ok "a missing secret fails clearly and creates nothing"; } || bad "missing-secret handling: $(cat "$T/out")"
