@@ -1,0 +1,5 @@
+- --password=hunter2 do not commit
+- --token abc (never share)
+* --from-literal=k=v not recommended
+- --password=x # do not do this
+- -hmac KEY not

@@ -113,6 +113,13 @@ timed "100k characters of repeated 'docker login '" 'print("docker login " * 750
 timed "100k characters of repeated 'set '" 'print("set " * 25000)' 3
 timed "100k characters of repeated 'bash -c '" 'print("bash -c " * 12000)' 3
 timed "100k characters of repeated '--x-token '" 'print("--x-token y " * 8000)' 3
+timed "100k digits on one line (redirect lexing)" 'print("1" * 100000)' 3
+timed "a 40k-character short-flag cluster after set (set -xxxx…x!)" 'print("set -" + "x" * 40000 + "!")' 3
+timed "a 40k-character short-flag cluster after curl (-ssss…!)" 'print("curl -" + "s" * 40000 + "!")' 3
+# 100k backticks in a Markdown file
+rm -rf "$T/r"; mkdir -p "$T/r/docs"; python3 -c 'print("`" * 100000)' > "$T/r/docs/a.md"
+start=$(date +%s); python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || true; took=$(( $(date +%s) - start ))
+[ "$took" -le 3 ] && echo "ok:   100k backticks in a Markdown file scan in ${took}s (<= 3s)" || { echo "FAIL: 100k backticks took ${took}s" >&2; fail=1; }
 # --- corpus: every shape in leaks.txt must be flagged and every shape in benign.txt must pass (one file per line, one guard run each)
 corpus() { # <leaks|benign>
   rm -rf "$T/r"; mkdir -p "$T/r/scripts" "$T/r/docs" "$T/r/deploy" "$T/r/.github"
@@ -126,6 +133,21 @@ n_leaks="$(corpus leaks)"; caught="$(grep -c '^scripts/c[0-9]*\.sh:' "$T/corpus.
   i=0; while IFS= read -r line; do i=$((i+1)); grep -q "^scripts/c$(printf '%03d' $i)\.sh:" "$T/corpus.err" || echo "   $i: $line" >&2; done < scripts/fixtures/secrets-argv/leaks.txt; fail=1; }
 n_ben="$(corpus benign)"; flagged="$(grep -c '^scripts/c[0-9]*\.sh:' "$T/corpus.err" || true)"
 [ "$flagged" -eq 0 ] && echo "ok:   corpus: none of the $n_ben benign shapes is flagged" || { echo "FAIL: corpus: $flagged benign shapes flagged:" >&2; grep '^scripts/c' "$T/corpus.err" >&2; fail=1; }
+# Markdown corpus (R1: a bullet that STARTS with a flag is a command even if it says "not"/"never"; prose bullets that merely mention a flag are fine)
+mdcorpus() { # <leaks-md|benign-md>
+  rm -rf "$T/r"; mkdir -p "$T/r/scripts" "$T/r/docs" "$T/r/deploy" "$T/r/.github"
+  local n=0 line
+  while IFS= read -r line; do n=$((n+1)); printf '%s\n' "$line" > "$T/r/docs/m$(printf '%03d' $n).md"; done < "scripts/fixtures/secrets-argv/$1.txt"
+  python3 -I scripts/check-secrets-argv.py "$T/r" 2> "$T/corpus.err" >/dev/null || true
+  echo "$n"
+}
+n_ml="$(mdcorpus leaks-md)"; caught="$(grep -c '^docs/m[0-9]*\.md:' "$T/corpus.err" || true)"
+[ "$caught" -eq "$n_ml" ] && echo "ok:   Markdown corpus: all $n_ml flag-leading bullets are flagged" || { echo "FAIL: Markdown corpus: only $caught of $n_ml flagged" >&2; cat "$T/corpus.err" >&2; fail=1; }
+n_mb="$(mdcorpus benign-md)"; flagged="$(grep -c '^docs/m[0-9]*\.md:' "$T/corpus.err" || true)"
+[ "$flagged" -eq 0 ] && echo "ok:   Markdown corpus: none of the $n_mb benign Markdown lines is flagged" || { echo "FAIL: Markdown corpus: $flagged benign lines flagged" >&2; cat "$T/corpus.err" >&2; fail=1; }
+# .git is not scanned; a one-line ```code``` span does not open a fence that never closes
+case_ ok  docs/.git/x 'curl -u a:b h\n' "a .git directory is not scanned"
+case_ ok  docs/a.md '```echo hi``` is a one-line span.\n\nThen `curl -u a:b` is only a mention.\n' "a one-line triple-backtick span does not open a fence (a later backticked mention stays exempt)"
 # Markdown specifics
 case_ ok  docs/a.md '- Never use set -x in these scripts.\n' "a negated prose bullet mentioning set -x is not a use"
 case_ ok  docs/a.md 'Avoid ``curl -u a:b`` here.\n' "a double-backtick span is exempt"

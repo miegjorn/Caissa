@@ -3,7 +3,7 @@
 
 usage: check-secrets-argv.py [ROOT]      (default: the repository root)
 Scans scripts/, docs/, deploy/ and .github/ under ROOT. Backslash-newline continuations are joined before matching (a comment line
-ending in a backslash does not join the next line). Each logical line is tokenised ONCE (linear time) on whitespace and on the glue
+ending in a backslash does not join the next line). Each logical line is tokenised ONCE (linear time: only bounded repetitions and single passes, no nested quantifiers; the timing fixtures enforce it) on whitespace and on the glue
 characters shell, YAML and JSON put around words (quotes, brackets, commas, backticks, parentheses, braces), with the command separators
 `; & |` kept as tokens, so `sh -c 'curl -u a:b h'`, `["sh","-c","curl -u x"]`, `foo;curl -u x` and `\\curl -u x` are all seen.
 
@@ -18,7 +18,12 @@ Two layers, flagged if EITHER flags (the second can only add detections):
 Exempt: comment lines (`#`, `//`); in Markdown only, backticked mentions OUTSIDE fenced code blocks (inside a fence everything is code and
 is scanned). The offline tests, this guard and the helm-check script name the patterns on purpose and are skipped by exact path;
 docs/proposals/farga-write-token.md is allow-listed by exact path (its canary runs `curl -H Authorization` inside a pod).
-Known limits: a YAML folded scalar (`>`) that splits one command over several lines is not re-joined; a YAML list that puts `curl` and its
+Known limits (accepted, not bugs): on lines over LEGACY_MAX characters only layer 2 runs, so a few odd shapes are lost (`curl.sh -u`,
+`curl-wrapper -u`, `--password_file`, `--auth-token-file`, `--token2`, `foo--password=1`, `Authorizationx:`, `X-Api-Tokens:`); unbalanced
+double-backtick Markdown; `$CURL -u a:b h` (a variable as the command) is missed by both layers. Documented false positives: long flags
+that REFERENCE a secret by name and are followed by a name (`--image-pull-secret`, `--tls-secret`, `--existing-secret`, `--pull-secret`,
+`--ca-secret`, `--registry-secret`), `openssl x509 -hmac_sha1`-style words, and `grep -n 'curl -u' f` / `echo 'curl -u' …` (the pattern text
+itself); allow-list a file by exact path in SKIP if one appears. Also: a YAML folded scalar (`>`) that splits one command over several lines is not re-joined; a YAML list that puts `curl` and its
 `-u` on separate `- ` items is not tied together (the long credential flags are caught per item).
 """
 import os, re, sys
@@ -28,7 +33,7 @@ DIRS = ["scripts", "docs", "deploy", ".github"]
 SKIP = re.compile(r"^(scripts/check-secrets-argv\.py|scripts/helm-check\.sh|scripts/test-[^/]+|scripts/fixtures/secrets-argv/.*|docs/proposals/farga-write-token\.md)$")
 LEGACY_MAX = 4000
 
-REDIRECT = re.compile(r"\d*[<>]&\d*-?|&>>?")           # 2>&1, >&2, &>/dev/null: the `&` is not a command separator
+REDIRECT = re.compile(r"\d{0,3}[<>]&\d{0,3}-?|&>>?")           # 2>&1, >&2, &>/dev/null: the `&` is not a command separator
 TOKEN = re.compile(r"[;&|]+|[^\s`()'\"\[\],;&|{}]+")
 SEP = re.compile(r"^[;&|]+$")
 # `--secret` is deliberately NOT here: `docker buildx build --secret id=npm,src=…` and `podman run --secret name` are the SAFE mechanism.
@@ -61,9 +66,37 @@ def legacy_hit(text):
 
 SHEBANG_X = re.compile(r"^#!.*\s-[A-Za-z]*x")
 COMMENT = re.compile(r"^\s*(#|//)")
-BACKTICK = re.compile(r"(`+)[^`].*?\1")             # `x` and ``x`` code spans
+BACKTICK_RUN = re.compile(r"`+")
 NEGATION = re.compile(r"\b(never|not|don't|do not|avoid|without|instead of|must not)\b", re.I)
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def short_cluster(tok):
+    """`-sSL` -> `sSL` (letters only, one dash); otherwise None. No regex: linear."""
+    return tok[1:] if len(tok) > 1 and tok[0] == "-" and tok[1] != "-" and tok[1:].isalpha() else None
+
+
+def strip_code_spans(text):
+    """Remove Markdown code spans (`x`, ``x``): a run of N backticks closes at the next run of exactly N. Linear (next-run table)."""
+    runs = [(m.start(), m.end()) for m in BACKTICK_RUN.finditer(text)]
+    if not runs:
+        return text
+    nxt, last = [None] * len(runs), {}
+    for idx in range(len(runs) - 1, -1, -1):          # next run of the same length, right to left
+        k = runs[idx][1] - runs[idx][0]
+        nxt[idx] = last.get(k)
+        last[k] = idx
+    out, pos, idx = [], 0, 0
+    while idx < len(runs):
+        j = nxt[idx]
+        if j is None:
+            idx += 1
+            continue
+        out.append(text[pos:runs[idx][0]])
+        pos = runs[j][1]
+        idx = j + 1
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def is_curl(tok):
@@ -150,11 +183,12 @@ def line_hit(text):
                 expect_hdr = False
                 if CRED_HEADER.match(t.lstrip("$")):
                     return "curl -H credential header"
-            if t == "--user" or t.startswith("--user=") or re.fullmatch(r"-[A-Za-z]*u", t) or re.match(r"^-u\S", t):
+            c = short_cluster(t)
+            if t == "--user" or t.startswith("--user=") or (c is not None and c.endswith("u")) or re.match(r"^-u\S", t):
                 return "curl -u/--user"
             if t in ("--oauth2-bearer", "--proxy-user") or t.startswith(("--oauth2-bearer=", "--proxy-user=")):
                 return "curl credential flag"
-            if t == "--header" or re.fullmatch(r"-[A-Za-z]*H", t):
+            if t == "--header" or (c is not None and c.endswith("H")):
                 expect_hdr = True
             elif t == "--header=":                                  # --header="Authorization: …": the value is the next token
                 expect_hdr = True
@@ -166,12 +200,14 @@ def line_hit(text):
             if t == "-p" or (re.match(r"^-p\S", t) and not t.startswith("--")):
                 return "docker/podman/helm login -p"
         elif mode == "set":
-            if re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", t):
+            c = short_cluster(t)
+            if c is not None and "x" in c:
                 return "set -x"
             if t == "-o" and nxt == "xtrace":
                 return "set -o xtrace"
         elif mode == "shell":
-            if re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", t):
+            c = short_cluster(t)
+            if c is not None and "x" in c:
                 return "shell -x"
             if t == "-o" and nxt == "xtrace":
                 return "shell -o xtrace"
@@ -206,7 +242,10 @@ def logical_lines(path):
         if m:
             ch, ln, rest = m.group(1)[0], len(m.group(1)), m.group(2).strip()
             if fence is None:
-                fence = (ch, ln)
+                if m.group(1) in rest:       # ```code``` opened and closed on one line: not a fence
+                    pass
+                else:
+                    fence = (ch, ln)
             elif ch == fence[0] and ln >= fence[1] and not rest:
                 fence = None
         in_fence = fence is not None
@@ -230,6 +269,8 @@ def scan(root):
         errors.append(f"{os.path.relpath(e.filename, root) if e.filename else '?'}: cannot be listed ({e.strerror})")
     for d in present:
         for dirpath, dirs, files in os.walk(os.path.join(root, d), followlinks=False, onerror=onerror):
+            if ".git" in dirs:
+                dirs.remove(".git")
             for sub in list(dirs):
                 if os.path.islink(os.path.join(dirpath, sub)):
                     errors.append(f"{os.path.relpath(os.path.join(dirpath, sub), root)}: symlinked directory is not scanned")
@@ -254,9 +295,9 @@ def scan(root):
                         continue
                     if COMMENT.match(text):
                         continue
-                    if is_md and not in_fence and re.match(r"^\s*[-*]\s", text) and NEGATION.search(text):
+                    if is_md and not in_fence and re.match(r"^\s*[-*]\s+[^-\s]", text) and NEGATION.search(text):
                         continue            # a prose bullet that says "never use X": mentions are not uses (unbackticked, negated)
-                    probe = BACKTICK.sub("", text) if (is_md and not in_fence) else text
+                    probe = strip_code_spans(text) if (is_md and not in_fence) else text
                     label = any_hit(probe)
                     if label:
                         hits.append((rel, n, label, text.strip()))

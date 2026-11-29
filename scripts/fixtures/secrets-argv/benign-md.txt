@@ -1,0 +1,5 @@
+- Never use set -x in these scripts.
+- Avoid passing --password on a command line.
+- Do not use `curl -u a:b` here.
+Use `--password` only via stdin.
+Avoid ``curl -u a:b`` here.
