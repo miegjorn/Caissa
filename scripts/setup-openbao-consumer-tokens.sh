@@ -79,9 +79,9 @@ BASE_GROUPS="guilhem agents jobs minter"; COMPONENT_GROUPS=""; for c in $COMPONE
 # every group is compared against the others' paths for the sibling-denial checks; only the base groups (plus the per-component ones
 # with --per-component, or one named by --only) are created by default
 ALL_GROUPS="$BASE_GROUPS$COMPONENT_GROUPS"; GROUPS_TO_DO="$BASE_GROUPS"
-# --per-component creates the per-agent tokens and does NOT re-mint the shared `agents` token (the one that can read all eight Matrix
-# passwords): it must stay retirable. The other base groups (guilhem, jobs, minter) are still refreshed.
-[[ "$PER_COMPONENT" -eq 1 ]] && GROUPS_TO_DO="guilhem jobs minter$COMPONENT_GROUPS"
+# --per-component creates ONLY the per-agent tokens. It does not re-mint the shared `agents` token (it must stay retirable) and it does not
+# touch guilhem, jobs or minter either: re-minting those would revoke the previous token while a running Guilhem or dispatcher still holds it.
+[[ "$PER_COMPONENT" -eq 1 ]] && GROUPS_TO_DO="${COMPONENT_GROUPS# }"
 [[ -n "$ONLY" ]] && GROUPS_TO_DO="$ONLY"
 for g in $GROUPS_TO_DO; do group_paths "$g" >/dev/null || exit 1; done
 

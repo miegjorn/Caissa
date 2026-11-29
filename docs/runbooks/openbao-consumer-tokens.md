@@ -50,8 +50,8 @@ The `agents` group gives every component agent Deployment the same token, which 
 agent only its own (do the main rollout above first, up to step 5):
 1. `scripts/setup-openbao-consumer-tokens.sh --per-component` (or `--only agent-<component>`): one token per component, policy
    `consumer-agent-<component>-read` (gitlab, github-app-* and ONLY `matrix/<component>-password`), Secret `openbao-token-agent-<component>`
-   in `agents`. The sibling checks deny every other component's password. `--per-component` does **not** re-mint the shared `agents` token
-   (it still refreshes `guilhem`, `jobs` and `minter`), so the shared token can be retired.
+   in `agents`. The sibling checks deny every other component's password. `--per-component` creates **only** the `agent-*` tokens: it does not re-mint the shared `agents` token (so it can be retired) and does
+   not touch `guilhem`, `jobs` or `minter` (re-minting them would revoke a token a running Guilhem or dispatcher still holds).
 2. In the component-agents chart set `openbaoTokenPerComponent: true` **and** `openbaoJobsTokenSecret: openbao-token-jobs` (the render fails
    with the default `openbao`: the issue-sync/ingest CronJobs would otherwise keep the ROOT token). The Deployments' `fetch-tokens` then read their
    own Secret; a denied or missing own-path read now logs a clear error instead of silently yielding an empty Matrix password.

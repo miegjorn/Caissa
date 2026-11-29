@@ -22,7 +22,8 @@ cat > "$T/bin/bao" <<'STUB'
 echo "bao $*" >> "$T/bao.log"
 sub="$2"; path="${3#secret/}"; d="$T/kv/$path"
 case "$sub" in
-  get) [ -n "${FAKE_GET_RC:-}" ] && exit "$FAKE_GET_RC"; [ -d "$d" ] || exit 2 ;;
+  get) [ -n "${FAKE_GET_RC:-}" ] && { echo "${FAKE_GET_MSG:-Error reading $path: Code: 403. permission denied}" >&2; exit "$FAKE_GET_RC"; }
+       [ -d "$d" ] || { echo "No value found at $path" >&2; exit 2; } ;;
   put) cas=""; [ "$3" = "-cas=0" ] && { cas=0; path="${4#secret/}"; d="$T/kv/$path"; shift; }
        in="$(cat)"; f="${4%=-}"; [ "$cas" = 0 ] && [ -d "$d" ] && { echo "check-and-set parameter did not match the current version" >&2; exit 2; }
        rm -rf "$d"; mkdir -p "$d"; printf '%s' "$in" > "$d/$f" ;;
@@ -40,14 +41,18 @@ seed OAT-TOKEN-VALUE occitan/anthropic --field oauth-token && [ "$(fields occita
   && ok "--field patches only that field: the existing 'value' survives" || bad "patch dropped a field: $(fields occitan/anthropic)"
 seed NEW-OAT occitan/anthropic --field oauth-token && [ "$(cat "$T/kv/occitan/anthropic/oauth-token")" = NEW-OAT ] && [ "$(cat "$T/kv/occitan/anthropic/value")" = API-KEY-VALUE ] && ok "--field updates an existing field and keeps the rest" || bad "update"
 seed WHOLE-NEW occitan/anthropic && [ "$(fields occitan/anthropic)" = "value " ] && ok "without --field the whole secret is replaced (documented overwrite)" || bad "default replace"
+scripts/seed-secret.sh --help 2>&1 | grep -q -- '--ns <namespace>' && scripts/seed-secret.sh --help 2>&1 | grep -q -- '--replace' && ok "--help prints every flag (--replace and --ns included)" || bad "usage() cuts off flags"
 grep -q 'REPLACES every field' scripts/seed-secret.sh && ok "the usage text warns about the overwrite" || bad "no overwrite warning"
 
 # a failed existence check (sealed, 403, timeout: rc 1) must never fall through to a write, even with --create
 reset; seed API-KEY-VALUE occitan/anthropic; FAKE_GET_RC=1 seed OAT occitan/anthropic --field oauth-token --create && bad "a failed existence check was treated as 'missing'" \
   || { [ "$(cat "$T/kv/occitan/anthropic/value" 2>/dev/null)" = API-KEY-VALUE ] && [ ! -e "$T/kv/occitan/anthropic/oauth-token" ] && grep -q 'could not tell whether' "$T/out" && ok "a failed existence check (rc 1) fails and writes nothing: the existing 'value' survives --create"; } || bad "rc-1 handling: $(cat "$T/out")"
 FAKE_GET_RC=1 seed OAT occitan/anthropic --field oauth-token && bad "patch proceeded on a failed existence check" || ok "a failed existence check also stops a plain --field patch"
+# rc 2 with an "Error reading" message (403/sealed/unreachable) is NOT "missing"
+reset; seed KEEPME occitan/anthropic; FAKE_GET_RC=2 seed OAT occitan/anthropic --field oauth-token --create && bad "an 'Error reading' rc 2 was treated as missing" \
+  || { [ ! -e "$T/kv/occitan/anthropic/oauth-token" ] && grep -q 'could not tell whether' "$T/out" && ok "rc 2 with 'Error reading' is not 'missing': nothing written, clear message"; } || bad "rc2 Error-reading handling: $(cat "$T/out")"
 # --create can never overwrite: with the secret present the stub's check-and-set refuses a put -cas=0 (simulated race: get said missing)
-reset; seed KEEP occitan/race; FAKE_GET_RC=2 seed NEW occitan/race --field other --create && bad "create overwrote an existing secret" || { [ "$(cat "$T/kv/occitan/race/value")" = KEEP ] && ok "--create uses check-and-set: it cannot overwrite an existing secret even if the existence check says missing"; } || bad "cas"
+reset; seed KEEP occitan/race; FAKE_GET_RC=2 FAKE_GET_MSG="No value found at secret/occitan/race" seed NEW occitan/race --field other --create && bad "create overwrote an existing secret" || { [ "$(cat "$T/kv/occitan/race/value")" = KEEP ] && ok "--create uses check-and-set: it cannot overwrite an existing secret even if the existence check says missing"; } || bad "cas"
 reset; seed X occitan/new --field token && bad "patching a missing secret succeeded" || { [ ! -d "$T/kv/occitan/new" ] && grep -q 'does not exist yet; use --create' "$T/out" && ok "a missing secret fails clearly and creates nothing"; } || bad "missing-secret handling: $(cat "$T/out")"
 seed TOK occitan/new --field token --create && [ "$(fields occitan/new)" = "token " ] && ok "--create creates the secret with just that field" || bad "--create"
 seed TOK2 occitan/new --field extra --create && [ "$(fields occitan/new)" = "extra token " ] && ok "--create on an existing secret patches (keeps the others)" || bad "--create existing: $(fields occitan/new)"

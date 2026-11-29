@@ -42,4 +42,36 @@ case_ ok  scripts/a.sh '# do not use --password here\n' "a comment is exempt"
 case_ bad scripts/a.sh 'x --password=hunter2 # trailing comment\n' "a trailing comment does not exempt the line"
 case_ ok  docs/proposals/farga-write-token.md 'curl -H "Authorization: Bearer $T" x\n' "the one allow-listed doc passes"
 case_ bad docs/proposals/farga-write-token.md.bak 'curl -H "Authorization: Bearer $T" x\n' "the allow-list is anchored (a .bak copy is caught)"
+# --- round 2 (Caissa#143)
+case_ bad scripts/a.sh 'curl -H"Authorization: Bearer $T" https://x\n' "curl -H\"Authorization…\" with no space"
+case_ bad scripts/a.sh 'curl -H "PRIVATE-TOKEN: $T" https://x\n' "curl -H PRIVATE-TOKEN (GitLab)"
+case_ bad scripts/a.sh 'curl -H "X-API-Key: $T" https://x\n' "curl -H X-API-Key"
+case_ bad scripts/a.sh 'curl -H "Cookie: s=$T" https://x\n' "curl -H Cookie"
+case_ ok  scripts/a.sh 'curl -H "Accept: application/json" https://x\n' "curl -H Accept is fine"
+case_ ok  scripts/a.sh '# note about the next line \\\necho ok\n' "a comment line ending in a backslash is not joined to the next line"
+case_ bad scripts/a.sh '# note \\\ncurl -u a:b https://x\n' "a real command after a trailing-backslash comment is still scanned"
+case_ bad docs/a.md '- "--password=hunter2"\n' "a Markdown bullet with a quoted --password is caught"
+case_ bad docs/a.md '- curl -u a:b https://x\n' "a Markdown bullet with a curl -u command is caught"
+case_ bad docs/a.md '```bash\nx `curl -u a:b h`\n```\n' "backticks inside a fenced block do not exempt"
+case_ ok  docs/a.md 'Do not pass `curl -u a:b` on a command line.\n' "a backticked mention in prose is exempt"
+case_ bad scripts/a.sh 'gh x --github-token=abc\n' "--github-token=value"
+case_ bad scripts/a.sh 'x --client-secret abc\n' "--client-secret value"
+case_ ok  scripts/a.sh 'kubectl get secret --secret-name x\n' "--secret-name is not a credential flag"
+case_ ok  scripts/a.sh 'x --token-file /run/t\n' "--token-file is not a credential flag"
+case_ bad scripts/a.sh 'docker login ghcr.io -u me -p pw\n' "docker login -p"
+case_ bad scripts/a.sh 'bash -o pipefail -x run.sh\n' "bash -o pipefail -x"
+case_ ok  scripts/a.sh 'sh -c "run -x"\n' "a -x inside a -c script is not tracing"
+# error handling: nothing may be skipped silently
+python3 -I scripts/check-secrets-argv.py "$T/does-not-exist" >/dev/null 2>&1 && { echo "FAIL: a nonexistent root exited 0" >&2; fail=1; } || echo "ok:   a nonexistent root exits non-zero"
+rm -rf "$T/r"; mkdir -p "$T/r/scripts" "$T/r/real"; echo 'echo hi' > "$T/r/real/a.sh"; ln -s ../real "$T/r/scripts/linked"
+rc=0; python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 2 ] && echo "ok:   a symlinked directory is reported (exit 2), not skipped" || { echo "FAIL: a symlinked directory was skipped silently" >&2; fail=1; }
+if [ "$(id -u)" -ne 0 ]; then
+  rm -rf "$T/r"; mkdir -p "$T/r/scripts"; echo 'echo hi' > "$T/r/scripts/a.sh"; chmod 000 "$T/r/scripts/a.sh"
+  rc=0; python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 2 ] && echo "ok:   an unreadable file is reported (exit 2), not skipped" || { echo "FAIL: an unreadable file was skipped silently" >&2; fail=1; }
+  chmod 600 "$T/r/scripts/a.sh"
+fi
+# a very long line must not take quadratic time
+rm -rf "$T/r"; mkdir -p "$T/r/scripts"; python3 -c 'print("curl " + "-s " * 6000)' > "$T/r/scripts/a.sh"
+start=$(date +%s); python3 -I scripts/check-secrets-argv.py "$T/r" >/dev/null 2>&1 || true; took=$(( $(date +%s) - start ))
+[ "$took" -le 3 ] && echo "ok:   a 20k-character curl line is scanned in ${took}s (linear)" || { echo "FAIL: a long curl line took ${took}s" >&2; fail=1; }
 [ "$fail" -eq 0 ] && echo "check-secrets-argv self-test: all good" || { echo "check-secrets-argv self-test: FAILED" >&2; exit 1; }
