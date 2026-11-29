@@ -39,7 +39,7 @@ SECRET_PATH=""
 RESTARTS=()
 HAVE_RESTARTS=0
 
-usage() { sed -n '2,27p' "$0"; }
+usage() { sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d'; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -93,9 +93,9 @@ REMOTE='IFS= read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200
 case "$3" in
   put) bao kv put "$1" "$2"=- >/dev/null && echo "op:put" ;;
   patch)
-    bao kv get "$1" >/dev/null 2>&1; rc=$?
+    err="$(bao kv get "$1" 2>&1 >/dev/null)"; rc=$?
     if [ "$rc" -eq 0 ]; then bao kv patch "$1" "$2"=- >/dev/null && echo "op:patch"
-    elif [ "$rc" -eq 2 ]; then
+    elif [ "$rc" -eq 2 ] && printf "%s" "$err" | grep -q "^No value found"; then
       if [ "$4" = 1 ]; then bao kv put -cas=0 "$1" "$2"=- >/dev/null && echo "op:create"
       else echo "error: $1 does not exist yet; use --create to create it with just this field" >&2; exit 3; fi
     else echo "error: could not tell whether $1 exists (bao exit $rc: sealed, permission denied or unreachable?); nothing was written" >&2; exit 4; fi ;;

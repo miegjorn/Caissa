@@ -240,6 +240,10 @@ grep -q 'needs openbaoJobsTokenSecret' <<<"$out" && echo "ok: per-component mode
 out="$(helm template ci deploy/charts/occitan --set 'openbaoTokens.renew.components={nervi}' 2>&1 || true)"
 grep -q 'nothing would renew' <<<"$out" && echo "ok: renew.components without openbaoTokens.enabled fails the render" || { echo "FAIL: renew.components with the flag off renders" >&2; pc_fail=1; }
 helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set 'openbaoTokens.renew.components={nervi,nervi}' | grep -c '^  name: openbao-token-renew-agent-' | grep -qx 1 && echo "ok: duplicate components render one CronJob" || { echo "FAIL: duplicate components not deduped" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set openbaoTokens.renew.enabled=false --set 'openbaoTokens.renew.components={nervi}' 2>&1 || true)"
+grep -q 'nothing would renew' <<<"$out" && echo "ok: renew.components with renew.enabled=false fails the render" || { echo "FAIL: renew.components with renew.enabled=false renders" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/component-agents --set openbaoJobsTokenSecret= 2>&1 || true)"
+grep -q 'must not be empty' <<<"$out" && echo "ok: an empty openbaoJobsTokenSecret fails the render" || { echo "FAIL: an empty openbaoJobsTokenSecret renders" >&2; pc_fail=1; }
 [ "$pc_fail" -eq 0 ] || fail=1
 
 step "seed-secret.sh: --field patches one field and keeps the others; put replaces (stubbed kubectl/bao, offline)"

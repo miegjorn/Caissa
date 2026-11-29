@@ -125,7 +125,19 @@ hasc() { grep -qxF "path \"secret/data/occitan/$2\" {" "$T/pol/consumer-agent-$1
   && ok "agent-nervi may read its own Matrix password and gitlab/github-app only (not another component's, not Guilhem's)" || bad "agent-nervi paths"
 grep -qx "openbao-token-agent-nervi agents" "$T/applied.txt" && grep -qx "openbao-token-agent-farga agents" "$T/applied.txt" && ok "per-component Secrets are applied in the agents namespace" || bad "per-component secrets: $(tr '\n' ';' < "$T/applied.txt")"
 [ ! -e "$T/pol/consumer-agents-read" ] && ok "--per-component does not re-mint the shared 'agents' token" || bad "--per-component re-created the shared agents token"
-[ -e "$T/pol/consumer-guilhem-read" ] && [ -e "$T/pol/consumer-jobs-read" ] && ok "--per-component still refreshes guilhem and jobs" || bad "--per-component dropped guilhem/jobs"
+# pre-minted base tokens survive a later --per-component run untouched (not re-minted, not revoked)
+reset; scripts/setup-openbao-consumer-tokens.sh --only guilhem >/dev/null 2>&1; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1; scripts/setup-openbao-consumer-tokens.sh --only minter >/dev/null 2>&1
+before_acc="$(cat "$T"/secret.accessor.openbao-token-guilhem "$T"/secret.accessor.openbao-token-jobs "$T"/secret.accessor.openbao-token-minter)"; : > "$T/revoked.txt"
+scripts/setup-openbao-consumer-tokens.sh --per-component >"$T/out" 2>&1 || bad "--per-component after pre-minting failed"
+after_acc="$(cat "$T"/secret.accessor.openbao-token-guilhem "$T"/secret.accessor.openbao-token-jobs "$T"/secret.accessor.openbao-token-minter)"
+{ [ "$before_acc" = "$after_acc" ] && [ ! -s "$T/revoked.txt" ]; } && ok "pre-minted guilhem/jobs/minter tokens are untouched and nothing is revoked by --per-component" || bad "--per-component disturbed pre-minted tokens (revoked: $(cat "$T/revoked.txt"))"
+scripts/setup-openbao-consumer-tokens.sh --per-component --components "" >/dev/null 2>&1 && bad "--per-component with no components exited 0" || ok "--per-component with an empty component list fails instead of creating nothing"
+reset; scripts/setup-openbao-consumer-tokens.sh --per-component >"$T/out" 2>&1
+[ ! -e "$T/pol/consumer-guilhem-read" ] && [ ! -e "$T/pol/consumer-jobs-read" ] && [ ! -e "$T/pol/consumer-minter-read" ] && ok "--per-component touches only the agent-* groups (guilhem, jobs and minter keep their running tokens)" || bad "--per-component re-minted a base group"
+# the init containers' probe: an agent token is exercised on ITS OWN Matrix path, not on a path it may not read
+grep -q 'kv get -field=value secret/occitan/matrix/nervi-password' "$T/bao.log" && ok "agent-nervi's token was proven with its own Matrix path" || bad "own-path probe missing"
+[ "$(grep -c 'kv get -field=value secret/occitan/matrix/' "$T/bao.log")" -eq 8 ] && ! grep -q 'kv get -field=value secret/occitan/gitlab' "$T/bao.log" \
+  && ok "each of the 8 agent tokens is probed once, on a Matrix path (never on the shared gitlab path)" || bad "agent probes: $(grep -c 'kv get' "$T/bao.log") kv gets"
 # the sibling denial must really run for agent groups: the bao log shows capability checks of agent-nervi's accessor on other components' paths
 nervi_acc="$(grep -o 'ACC-[0-9]*' "$T/secret.accessor.openbao-token-agent-nervi")"
 for other in farga gardian guilhem; do

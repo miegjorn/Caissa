@@ -1,6 +1,6 @@
 {{- /* Per-component renewal needs openbaoTokens.enabled: without it nothing renews the tokens and they silently lapse after 768h. */}}
-{{- if and (not .Values.openbaoTokens.enabled) .Values.openbaoTokens.renew.components }}
-{{- fail "openbaoTokens.renew.components is set but openbaoTokens.enabled is false: nothing would renew those tokens. Enable openbaoTokens (note: it also switches the Farga minter to the Secret openbao-token-minter) or clear the list." }}
+{{- if and .Values.openbaoTokens.renew.components (or (not .Values.openbaoTokens.enabled) (not .Values.openbaoTokens.renew.enabled)) }}
+{{- fail "openbaoTokens.renew.components is set but openbaoTokens.enabled or openbaoTokens.renew.enabled is false: nothing would renew those tokens. Enable both (note: openbaoTokens.enabled also switches the Farga minter to the Secret openbao-token-minter) or clear the list." }}
 {{- end }}
 {{- if and .Values.openbaoTokens.enabled .Values.openbaoTokens.renew.enabled }}
 # Renews the scoped, PERIODIC OpenBao tokens created by scripts/setup-openbao-consumer-tokens.sh (Caissa#86). A periodic

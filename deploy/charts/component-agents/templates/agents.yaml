@@ -1,4 +1,7 @@
 {{- if not (has .Values.anthropic.credentialType (list "api-key" "oauth")) }}{{ fail "anthropic.credentialType must be api-key or oauth" }}{{ end }}
+{{- if not .Values.openbaoJobsTokenSecret }}
+{{- fail "openbaoJobsTokenSecret must not be empty (it names the Secret the issue-sync/ingest CronJobs read their OpenBao token from)" }}
+{{- end }}
 {{- if and .Values.openbaoTokenPerComponent (eq .Values.openbaoJobsTokenSecret "openbao") }}
 {{- fail "openbaoTokenPerComponent=true needs openbaoJobsTokenSecret set to the scoped jobs token (e.g. openbao-token-jobs): with the default `openbao` the issue-sync/ingest CronJobs would keep using the ROOT token" }}
 {{- end }}
