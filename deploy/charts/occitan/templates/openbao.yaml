@@ -146,6 +146,10 @@ spec:
         {{- include "occitan.selectorLabels" (dict "component" "openbao" "context" .) | nindent 8 }}
     spec:
       # No special SA needed — init/unseal is self-contained (keys on PVC, not k8s API).
+      {{- if .Values.openbaoKubernetesAuth.enabled }}
+      # Own ServiceAccount so it can hold system:auth-delegator for Kubernetes-auth TokenReview (Caissa#104).
+      serviceAccountName: openbao
+      {{- end }}
       containers:
         - name: openbao
           image: {{ .Values.openbao.image }}

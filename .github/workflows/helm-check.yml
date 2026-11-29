@@ -15,6 +15,10 @@ on:
       - 'scripts/*gardian-token-store.sh'
       - 'scripts/*gardian-networkpolicy.sh'
       - 'scripts/*farga-token-secrets.sh'
+      - 'scripts/seed-secret.sh'
+      - 'scripts/init-openbao.sh'
+      - 'scripts/refresh-ghcr-creds.sh'
+      - 'scripts/test-tokens-off-argv.sh'
       - '.github/workflows/helm-check.yml'
 
 permissions:

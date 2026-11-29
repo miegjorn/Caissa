@@ -74,7 +74,7 @@ openbao:
 # ─── Farga ───────────────────────────────────────────────────────────────────
 farga:
   image: ghcr.io/miegjorn/farga
-  imageTag: sha-683955c # CI writes sha-<sha> here on every main push
+  imageTag: sha-90ba8da # CI writes sha-<sha> here on every main push
   replicas: 1
   port: 7500
   storage: 5Gi
@@ -125,7 +125,7 @@ corrier:
 # ─── Charradissa ─────────────────────────────────────────────────────────────
 charradissa:
   image: ghcr.io/miegjorn/charradissa
-  imageTag: sha-707f9b2 # CI writes sha-<sha> here on every main push
+  imageTag: sha-44f08a1 # CI writes sha-<sha> here on every main push
   replicas: 1
   port: 8448
   # Matrix room ID for the shared approval room. Agents publish to
@@ -250,3 +250,10 @@ matrixBootstrap:
 # no-op: branch-protection gate verification 2026-07-01T17:02:23Z
 # no-op: guilhem-bot identity verification 2026-07-01T18:49:58Z
 # no-op: guilhem-bot round-2 verification (post-fix) 2026-07-01T20:59:59Z
+
+# OpenBao Kubernetes auth, part 1 (Caissa#104, item C1 of Gardian#12). OFF by default; renders byte-identical to before.
+# Creates the ServiceAccounts that OpenBao roles will bind to and lets OpenBao's own ServiceAccount call TokenReview
+# (ClusterRoleBinding to system:auth-delegator). The auth method itself and its roles are a later step (Caissa#105).
+# Nothing else gains a permission: the client ServiceAccounts have no RBAC at all.
+openbaoKubernetesAuth:
+  enabled: false

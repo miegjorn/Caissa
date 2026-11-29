@@ -57,8 +57,10 @@ OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name |
 ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d)"
 [[ -n "$ROOT_TOKEN" ]] || { echo "error: could not read openbao token from secret/$OB_NS/openbao" >&2; exit 1; }
 
-printf '%s' "$VALUE" | kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c \
-  "BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN='$ROOT_TOKEN' bao kv put $MOUNT/$SECRET_PATH $FIELD=-" >/dev/null
+# stdin: first line is the OpenBao token (read by the remote shell, so it never appears in a command line),
+# the rest is the value for `bao kv put ... =-`.
+{ printf '%s\n' "$ROOT_TOKEN"; printf '%s' "$VALUE"; } | kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c \
+  'IFS= read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8200; bao kv put "$1" "$2"=-' sh "$MOUNT/$SECRET_PATH" "$FIELD" >/dev/null
 
 # Length only: never print any part of the value.
 echo "✓ seeded $MOUNT/$SECRET_PATH (len=${#VALUE})"
