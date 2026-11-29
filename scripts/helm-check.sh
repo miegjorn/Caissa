@@ -114,6 +114,9 @@ if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-t
 step "verify-gardian-networkpolicy.sh decision logic (stubbed kubectl, offline)"
 if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardian-networkpolicy test" >&2; fail=1; fi
 
+step "setup-openbao-kubernetes-auth.sh (stubbed kubectl/bao, offline)"
+if ! scripts/test-setup-openbao-kubernetes-auth.sh; then echo "FAIL: setup-openbao-kubernetes-auth test" >&2; fail=1; fi
+
 step "verify-farga-token-secrets.sh never prints a secret (stubbed kubectl, offline)"
 if ! scripts/test-verify-farga-token-secrets.sh; then echo "FAIL: verify-farga-token-secrets test" >&2; fail=1; fi
 
