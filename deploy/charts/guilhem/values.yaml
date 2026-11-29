@@ -1,7 +1,7 @@
 # Guilhem agent chart values.
 # Image is built by: caissa build guilhem
 
-image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-a1f0053
+image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-edac14c
 generation: guilhem
 # OpenBao image for the `fetch-tokens` initContainers (it provides the `bao` CLI). Pinned: `latest` is not
 # reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
