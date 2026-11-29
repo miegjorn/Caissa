@@ -188,6 +188,28 @@ for chart in guilhem component-agents dispatcher; do
 done
 [ "$ac_fail" -eq 0 ] || fail=1
 
+step "checksum/config on the pods that mount a chart ConfigMap, and it changes with the ConfigMap (Caissa#140)"
+cs_fail=0
+for spec in "occitan:openbao" "occitan:gardian" "occitan:element" "occitan:charradissa" "guilhem:guilhem"; do
+  chart="${spec%%:*}"; dep="${spec##*:}"
+  doc="$(helm template ci "deploy/charts/$chart" | awk -v n="$dep" 'BEGIN{RS="\n---\n"} /kind: Deployment/ && $0 ~ ("\n  name: " n "\n") {print}')"
+  grep -qE 'checksum/config: [0-9a-f]{64}' <<<"$doc" && echo "ok: Deployment $dep carries checksum/config" || { echo "FAIL: Deployment $dep has no checksum/config" >&2; cs_fail=1; }
+done
+agents_n="$(helm template ci deploy/charts/component-agents | grep -c 'checksum/config: [0-9a-f]\{64\}')"
+[ "$agents_n" -ge 8 ] && echo "ok: every component agent Deployment carries checksum/config ($agents_n)" || { echo "FAIL: only $agents_n component-agent checksums" >&2; cs_fail=1; }
+# the value must follow the ConfigMap: edit the OpenBao entrypoint in a temp copy and the pod's checksum must change
+ct="$(mktemp -d)"; cp -r deploy "$ct/"
+before="$(helm template ci deploy/charts/occitan | grep -A0 'checksum/config' | sort -u | tr '\n' ' ')"
+sed -i 's/\[openbao\] unsealing\.\.\./[openbao] unsealing (edited)/' "$ct/deploy/charts/occitan/templates/_helpers.tpl"
+after="$(helm template ci "$ct/deploy/charts/occitan" | grep -A0 'checksum/config' | sort -u | tr '\n' ' ')"
+[ "$before" != "$after" ] && echo "ok: editing the OpenBao entrypoint changes the pod's checksum/config" || { echo "FAIL: the checksum did not change with the ConfigMap" >&2; cs_fail=1; }
+rm -rf "$ct"
+# postgresql and synapse are deliberately NOT annotated (init-only SQL; Synapse is Recreate with a PVC): see Caissa#140
+for dep in postgresql synapse; do
+  helm template ci deploy/charts/occitan | awk -v n="$dep" 'BEGIN{RS="\n---\n"} /kind: (Deployment|StatefulSet)/ && $0 ~ ("\n  name: " n "\n") {print}' | grep -q 'checksum/config' && { echo "FAIL: $dep has a checksum/config (intentionally excluded, see #140)" >&2; cs_fail=1; } || true
+done
+[ "$cs_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)

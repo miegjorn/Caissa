@@ -2,30 +2,7 @@
 # Gardian OIDC policy — claim→scope mapping loaded by gardian-server at startup.
 # issuer: internal Authentik URL (pod→pod, no DNS resolution needed).
 # Post-deployment: update gardian_client_id if the OAuth2 slug differs.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: gardian-oidc-policy
-  namespace: occitan-system
-  labels:
-    {{- include "occitan.labels" . | nindent 4 }}
-data:
-  oidc-policy.yaml: |
-    issuer: "http://authentik:{{ .Values.authentik.port }}/application/o/gardian/"
-    audience: "{{ .Values.authentik.gardianClientId }}"
-    jwks_ttl_seconds: 300
-    rules:
-      - match:
-          claim: groups
-          value: occitan-admins
-        grant:
-          - "*"
-      - match:
-          claim: groups
-          value: occitan-operators
-        grant:
-          - workspace:provision
-          - audit:read
+{{ include "occitan.gardian.configmap" . }}
 {{- end }}
 ---
 apiVersion: apps/v1
@@ -43,6 +20,9 @@ spec:
       {{- include "occitan.selectorLabels" (dict "component" "gardian" "context" .) | nindent 6 }}
   template:
     metadata:
+      annotations:
+        {{- /* Rolls the pod when the ConfigMap it mounts changes; otherwise a changed script/config only takes effect at the next restart (Caissa#140). */}}
+        checksum/config: {{ include "occitan.gardian.configmap" . | sha256sum }}
       labels:
         {{- include "occitan.selectorLabels" (dict "component" "gardian" "context" .) | nindent 8 }}
     spec:

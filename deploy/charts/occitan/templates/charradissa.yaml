@@ -1,42 +1,4 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: charradissa-config
-  namespace: occitan-system
-  labels:
-    {{- include "occitan.labels" . | nindent 4 }}
-data:
-  charradissa.toml: |
-    [org]
-    name = {{ .Values.charradissa.config.org.name | quote }}
-    homeserver = {{ .Values.charradissa.config.org.homeserver | quote }}
-
-    [backend]
-    type = {{ .Values.charradissa.config.backend.type | quote }}
-
-    [concierge]
-    archival_interval_hours = {{ .Values.charradissa.config.concierge.archival_interval_hours }}
-    convergence_interval_hours = {{ .Values.charradissa.config.concierge.convergence_interval_hours }}
-    daily_token_budget = {{ .Values.charradissa.config.concierge.daily_token_budget }}
-
-    [approval]
-    timeout_minutes = {{ .Values.charradissa.config.approval.timeout_minutes }}
-
-    [tasks]
-    type = {{ .Values.charradissa.config.tasks.type | quote }}
-
-    [projects]
-    autodiscover = {{ .Values.charradissa.config.projects.autodiscover }}
-
-    # Per-room agent routing.  Default falls back to GUILHEM_URL env var.
-    # Each component room routes to its independent agent pod in the agents namespace.
-    [agents]
-    default = {{ .Values.charradissa.config.agents.default | quote }}
-
-    [agents.routes]
-    {{- range .Values.charradissa.config.agents.routes }}
-    {{ .roomId | quote }} = {{ .agentUrl | quote }}
-    {{- end }}
+{{ include "occitan.charradissa.configmap" . }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -54,6 +16,9 @@ spec:
       {{- include "occitan.selectorLabels" (dict "component" "charradissa" "context" .) | nindent 6 }}
   template:
     metadata:
+      annotations:
+        {{- /* Rolls the pod when the ConfigMap it mounts changes; otherwise a changed script/config only takes effect at the next restart (Caissa#140). */}}
+        checksum/config: {{ include "occitan.charradissa.configmap" . | sha256sum }}
       labels:
         {{- include "occitan.selectorLabels" (dict "component" "charradissa" "context" .) | nindent 8 }}
     spec:
