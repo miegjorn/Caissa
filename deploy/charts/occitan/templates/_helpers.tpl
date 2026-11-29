@@ -207,7 +207,7 @@ data:
     [projects]
     autodiscover = {{ .Values.charradissa.config.projects.autodiscover }}
 
-    # Per-room agent routing.  Default falls back to GUILHEM_URL env var.
+    # Per-room agent routing. A blank default sends unrouted rooms nowhere (it wins over the GUILHEM_URL env var).
     # Each component room routes to its independent agent pod in the agents namespace.
     [agents]
     default = {{ .Values.charradissa.config.agents.default | quote }}

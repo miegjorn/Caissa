@@ -348,6 +348,11 @@ print("\n".join(bad)); sys.exit(1 if bad else 0)
 done
 [ "$pp_fail" -eq 0 ] || fail=1
 
+step "Charradissa default agent route is blank (Caissa#157)"
+cd_cm="$(helm template ci deploy/charts/occitan | awk 'BEGIN{RS="\n---\n"} /kind: ConfigMap/ && /name: charradissa-config/ {print}')"
+grep -qE '^    \[agents\]$' <<<"$cd_cm" && [ "$(awk '/^    \[agents\]$/{f=1;next} f&&/^    default = /{print;exit}' <<<"$cd_cm")" = '    default = ""' ] \
+  && echo 'ok: charradissa-config renders [agents] default = ""' || { echo 'FAIL: charradissa-config [agents] default is not blank' >&2; fail=1; }
+
 step "component-agents CronJobs: staggered schedules, suspend knob, no runtime apt (Caissa#150)"
 ca_fail=0
 ca="$(helm template ci deploy/charts/component-agents)"

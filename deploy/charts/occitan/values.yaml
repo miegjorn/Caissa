@@ -176,8 +176,10 @@ charradissa:
     projects:
       autodiscover: false
     agents:
-      # Default route — Guilhem handles all rooms that have no explicit route.
-      default: "http://guilhem.agents.svc.cluster.local:8080"
+      # Default route: BLANK. Charradissa no longer sends rooms without an explicit route to Guilhem; a blank
+      # default wins over the GUILHEM_URL env above (Charradissa README, default-agent switch). Set a URL here
+      # to route every unrouted room to one agent again.
+      default: ""
       # Project-routed rooms (Amassada-backed dispatch, retired 2026-07-04 —
       # see Amassada README's retirement note). No replacement decided for
       # room !zSeBDhFjVObXNpqAtF:occitane.guilhem yet; left unrouted
