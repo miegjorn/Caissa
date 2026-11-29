@@ -1,7 +1,8 @@
 image:
   repository: ghcr.io/miegjorn/caissa
   tag: latest
-  pullPolicy: Always
+  # Empty = derive from the tag: IfNotPresent for a `sha-*` tag (immutable in practice, set by CI, Caissa#121), Always otherwise.
+  pullPolicy: ""
 
 port: 9090
 

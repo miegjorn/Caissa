@@ -192,6 +192,42 @@ for chart in guilhem component-agents dispatcher; do
 done
 [ "$ac_fail" -eq 0 ] || fail=1
 
+step "pin-caissa-image.sh pins every use of the caissa image to sha-<short> (Caissa#121)"
+pin_fail=0
+pt="$(mktemp -d)"; cp -r deploy "$pt/"; scripts/pin-caissa-image.sh abcdef1234567 "$pt" >/dev/null
+for c in guilhem occitan dispatcher; do
+  set -- ; [ "$c" = occitan ] && set -- --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true
+  rendered="$(helm template ci "$pt/deploy/charts/$c" "$@")"
+  if grep -E 'ghcr.io/miegjorn/caissa(:latest|"?$)' <<<"$rendered" | grep -q .; then echo "FAIL: $c still renders a floating caissa image after pinning" >&2; pin_fail=1
+  else echo "ok: $c renders no floating caissa image after pinning"; fi
+  grep -q 'caissa:sha-abcdef1' <<<"$rendered" && echo "ok: $c uses caissa:sha-abcdef1" || { echo "FAIL: $c does not use the pinned tag" >&2; pin_fail=1; }
+done
+helm template ci "$pt/deploy/charts/occitan" | grep -E 'caissa' | grep -E 'image:' | grep -vq 'sha-abcdef1' && { echo "FAIL: a caissa image in the occitan chart is not pinned" >&2; pin_fail=1; } || true
+for pair in "guilhem:IfNotPresent" "dispatcher:IfNotPresent"; do
+  c="${pair%%:*}"; want="${pair##*:}"
+  pol="$(helm template ci "$pt/deploy/charts/$c" | awk '/caissa:sha-abcdef1/{f=1} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
+  [ "$pol" = "$want " ] && echo "ok: pinned $c image uses $want" || { echo "FAIL: pinned $c pull policy is '[$pol]'" >&2; pin_fail=1; }
+done
+# only an immutable-looking reference gets IfNotPresent: an untagged image or :main keeps pulling
+for ref in "ghcr.io/miegjorn/caissa" "ghcr.io/miegjorn/caissa:main"; do
+  pol="$(helm template ci deploy/charts/guilhem --set "caissaImage=$ref" | awk -v r="image: $ref" '$0 ~ /^ *image: /{f=($0 ~ ("^ *" r "$"))} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
+  [ "$pol" = "Always " ] && echo "ok: '$ref' keeps pullPolicy Always" || { echo "FAIL: '$ref' pull policy is '[$pol]', want Always" >&2; pin_fail=1; }
+done
+# a renamed or removed key must break the pin script loudly, and the check must be per block (removing fargaWriteToken.imageTag must NOT
+# be satisfied by tickPoller.imageTag being pinned)
+for mut in "caissaImage:x:deploy/charts/guilhem/values.yaml:s/^caissaImage:/caissaImageX:/" \
+           "tickPoller.imageTag:x:deploy/charts/occitan/values.yaml:/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
+           "fargaWriteToken.imageTag:x:deploy/charts/occitan/values.yaml:/^fargaWriteToken:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
+           "matrixBootstrap.image:x:deploy/charts/occitan/values.yaml:/^matrixBootstrap:/,/^[a-zA-Z]/ s/^  image: ghcr.io/  imageX: ghcr.io/" \
+           "dispatcher.tag:x:deploy/charts/dispatcher/values.yaml:s/^  tag:/  tagX:/"; do
+  IFS=: read -r _n _k file expr <<<"$mut"
+  rm -rf "$pt/bad"; mkdir -p "$pt/bad"; cp -r deploy "$pt/bad/"
+  sed -E "$expr" "$pt/bad/$file" > "$pt/bad/x" && cat "$pt/bad/x" > "$pt/bad/$file"
+  scripts/pin-caissa-image.sh abcdef1234567 "$pt/bad" >/dev/null 2>&1 && { echo "FAIL: the pin script accepted a missing value ($_n)" >&2; pin_fail=1; } || echo "ok: the pin script fails when $_n cannot be found"
+done
+rm -rf "$pt"
+[ "$pin_fail" -eq 0 ] || fail=1
+
 step "per-component agent tokens (Caissa#117): off by default, one Secret per agent when on, a renewal CronJob per listed component"
 pc_fail=0
 pc="$(helm template ci deploy/charts/component-agents --set openbaoTokenPerComponent=true --set openbaoJobsTokenSecret=openbao-token-jobs | bao_secret_names | sort -u | tr '\n' ' ')"
@@ -219,6 +255,9 @@ o="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http
 s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | grep -c 'public_baseurl: "http://occitane.guilhem:8008"\|public_baseurl: http://occitane.guilhem:8008')"
 [ "$s2" -ge 1 ] && echo "ok: Synapse's public_baseurl is untouched by the override" || { echo "FAIL: Synapse public_baseurl changed or not found" >&2; el_fail=1; }
 [ "$el_fail" -eq 0 ] || fail=1
+
+step "ci-pin-images.sh: retry redoes all edits, an older build cannot overwrite a newer pin (local bare repo, offline)"
+if ! scripts/test-ci-pin-images.sh; then echo "FAIL: ci-pin-images test" >&2; fail=1; fi
 
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e

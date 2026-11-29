@@ -4,3 +4,8 @@
 
 # Helm charts and RBAC manifests — architecturally significant by definition.
 deploy/ @bedardpl
+
+# Privileged CI: the pin step runs with push rights to main, and the workflows hold the registry and cross-repo tokens.
+.github/workflows/ @bedardpl
+scripts/ci-pin-images.sh @bedardpl
+scripts/pin-caissa-image.sh @bedardpl
