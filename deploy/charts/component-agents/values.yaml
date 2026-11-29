@@ -11,6 +11,10 @@ openbaoImage: openbao/openbao:2.3.1
 # Runbook: docs/runbooks/openbao-consumer-tokens.md
 openbaoTokenSecret: openbao
 
+# Same, for the issue-sync and ingest CronJobs: they only read gitlab and github-app, so they get the narrower
+# `openbao-token-jobs` (no Matrix passwords). Default `openbao` (root, legacy).
+openbaoJobsTokenSecret: openbao
+
 # Image for issue-sync CronJobs. Must have: gh, curl, sh.
 # ghcr.io/cli/cli never published Docker images — ubuntu:22.04 has gh in apt.
 issueSyncImage: ubuntu:22.04

@@ -4,7 +4,8 @@
 # gets a weekly `bao token renew` using the token's own default-policy renew-self capability. A failed run shows as a
 # failed Job; if a token ever lapses, re-run the setup script (it creates a new token and updates the Secret) and restart
 # the consumers. Runbook: docs/runbooks/openbao-consumer-tokens.md
-{{- range $t := list (dict "name" "guilhem" "ns" "agents") (dict "name" "agents" "ns" "agents") (dict "name" "minter" "ns" "occitan-system") }}
+{{- range $t := list (dict "name" "guilhem" "ns" "agents") (dict "name" "agents" "ns" "agents") (dict "name" "jobs" "ns" "agents") (dict "name" "minter" "ns" "occitan-system") }}
+{{- if index $.Values.openbaoTokens.renew.groups $t.name }}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -24,6 +25,7 @@ spec:
       template:
         spec:
           restartPolicy: Never
+          automountServiceAccountToken: false
           {{- with $.Values.imagePullSecrets }}
           imagePullSecrets:
             {{- toYaml . | nindent 12 }}
@@ -32,7 +34,15 @@ spec:
             - name: renew
               image: {{ $.Values.openbao.image }}
               imagePullPolicy: IfNotPresent
-              command: ["bao", "token", "renew"]
+              # Output is discarded: it is the token's own metadata. A failure still fails the Job (exit code).
+              command: ["sh", "-c", "bao token renew >/dev/null"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault
               env:
                 - name: BAO_ADDR
                   value: http://openbao.occitan-system.svc.cluster.local:8200
@@ -41,11 +51,15 @@ spec:
                     secretKeyRef:
                       name: openbao-token-{{ $t.name }}
                       key: token
+                      # Fail fast with a clear error instead of wedging on CreateContainerConfigError (with
+                      # concurrencyPolicy Forbid a stuck pod blocks every later run).
+                      optional: true
               resources:
                 requests:
                   cpu: 10m
                   memory: 32Mi
                 limits:
                   memory: 64Mi
+{{- end }}
 {{- end }}
 {{- end }}

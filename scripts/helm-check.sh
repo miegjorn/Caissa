@@ -99,17 +99,22 @@ step "scoped OpenBao tokens for the fetch-tokens consumers (Caissa#86): no consu
 tok_fail=0
 # every BAO_TOKEN env entry in a rendered chart, as the Secret name it reads
 bao_secret_names() { awk '/- name: BAO_TOKEN/{f=1} f&&/secretKeyRef:/{k=1} f&&k&&/^[[:space:]]*name:/{print $2; f=0;k=0}'; }
-for spec in "guilhem openbaoTokenSecret=openbao-token-guilhem openbao-token-guilhem" "component-agents openbaoTokenSecret=openbao-token-agents openbao-token-agents"; do
-  set -- $spec; chart="$1"; setv="$2"; want="$3"
-  names="$(helm template ci "deploy/charts/$chart" --set "$setv" | bao_secret_names | sort -u | tr '\n' ' ')"
+for spec in "guilhem openbaoTokenSecret=openbao-token-guilhem openbao-token-guilhem" "component-agents openbaoTokenSecret=openbao-token-agents,openbaoJobsTokenSecret=openbao-token-jobs openbao-token-agents_openbao-token-jobs"; do
+  set -- $spec; chart="$1"; setv="${2//,/ --set }"; want="${3//_/ }"
+  names="$(helm template ci "deploy/charts/$chart" --set $setv | bao_secret_names | sort -u | tr '\n' ' ')"
   if [ "$names" = "$want " ]; then echo "ok: $chart reads its OpenBao token only from $want"; else echo "FAIL: $chart BAO_TOKEN Secrets are '[$names]', expected only '$want'" >&2; tok_fail=1; fi
   def="$(helm template ci "deploy/charts/$chart" | bao_secret_names | sort -u | tr '\n' ' ')"
   [ "$def" = "openbao " ] && echo "ok: $chart default still uses the legacy Secret (opt-in)" || { echo "FAIL: $chart default changed: '[$def]'" >&2; tok_fail=1; }
 done
-if helm template ci deploy/charts/dispatcher --set openbaoTokenSecret=openbao-token-agents | grep -A1 "OPENBAO_TOKEN_SECRET" | grep -q "openbao-token-agents"; then echo "ok: dispatcher passes the scoped Secret name to dispatched Jobs"; else echo "FAIL: dispatcher does not pass OPENBAO_TOKEN_SECRET" >&2; tok_fail=1; fi
+if helm template ci deploy/charts/dispatcher | grep -q "OPENBAO_TOKEN_SECRET"; then echo "FAIL: dispatcher renders OPENBAO_TOKEN_SECRET by default (flag-off output must equal main)" >&2; tok_fail=1; else echo "ok: dispatcher default render has no OPENBAO_TOKEN_SECRET"; fi
+if helm template ci deploy/charts/dispatcher --set openbaoTokenSecret=openbao-token-jobs | grep -A1 "OPENBAO_TOKEN_SECRET" | grep -q "openbao-token-jobs"; then echo "ok: dispatcher passes the scoped Secret name to dispatched Jobs"; else echo "FAIL: dispatcher does not pass OPENBAO_TOKEN_SECRET" >&2; tok_fail=1; fi
 mn="$(helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true)"
 renew_n=$(grep -c "^  name: openbao-token-renew-" <<<"$mn" || true)
-[ "$renew_n" -eq 3 ] && echo "ok: one renewal CronJob per scoped token (3)" || { echo "FAIL: expected 3 renewal CronJobs, found $renew_n" >&2; tok_fail=1; }
+[ "$renew_n" -eq 4 ] && echo "ok: one renewal CronJob per scoped token (4)" || { echo "FAIL: expected 4 renewal CronJobs, found $renew_n" >&2; tok_fail=1; }
+one="$(helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true --set openbaoTokens.renew.groups.guilhem=false --set openbaoTokens.renew.groups.agents=false --set openbaoTokens.renew.groups.jobs=false | grep -c "^  name: openbao-token-renew-" || true)"
+[ "$one" -eq 1 ] && echo "ok: a renewal CronJob renders only for an enabled group" || { echo "FAIL: disabling 3 groups left $one renewal CronJobs" >&2; tok_fail=1; }
+grep -c "optional: true" <<<"$(awk 'BEGIN{RS="\n---\n"} /name: openbao-token-renew-/ {print}' <<<"$mn")" | grep -qx 4 && echo "ok: renewal secretKeyRefs are optional (fail fast, no wedge)" || { echo "FAIL: renewal secretKeyRefs are not all optional" >&2; tok_fail=1; }
+[ "$(grep -c "automountServiceAccountToken: false" <<<"$(awk 'BEGIN{RS="\n---\n"} /name: openbao-token-renew-/ {print}' <<<"$mn")")" -eq 4 ] && echo "ok: renewal pods do not mount a service account token" || { echo "FAIL: renewal pods mount a service account token" >&2; tok_fail=1; }
 minter_doc="$(awk 'BEGIN{RS="\n---\n"} /kind: CronJob/ && /name: farga-token-minter/ {print}' <<<"$mn")"
 if [ -n "$minter_doc" ] && bao_secret_names <<<"$minter_doc" | sort -u | grep -qx "openbao-token-minter"; then echo "ok: the minter's fetch-admin-secrets uses openbao-token-minter"; else echo "FAIL: the minter CronJob does not use openbao-token-minter when openbaoTokens.enabled" >&2; tok_fail=1; fi
 helm template ci deploy/charts/occitan | grep -q "openbao-token-renew-" && { echo "FAIL: renewal CronJobs rendered by default" >&2; tok_fail=1; } || echo "ok: no renewal CronJobs by default"
