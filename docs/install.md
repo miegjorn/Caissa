@@ -196,6 +196,15 @@ for ns in occitan-system agents; do
     --from-literal=api-key="${ANTHROPIC_API_KEY}"
 done
 
+# Using a Claude OAuth token (from `claude setup-token`, sk-ant-oat...) instead of a console API key (Caissa#124)?
+# It must NOT go in `api-key`: the claude CLI would send it as x-api-key and get 401. Store it under `oauth-token`
+# (wired to CLAUDE_CODE_OAUTH_TOKEN; the `claude` children drop ANTHROPIC_API_KEY when it is present) and set
+# `anthropic.credentialType: oauth` in the guilhem, component-agents and dispatcher chart values, which makes `oauth-token`
+# required and `api-key` optional (dispatched Jobs included). `api-key` may then hold a console key or be absent.
+#   kubectl create secret generic anthropic -n agents --from-file=oauth-token=<(printf '%s' "$CLAUDE_CODE_OAUTH_TOKEN")
+# Limit: components that call api.anthropic.com directly with x-api-key (Amassada dispatch/graph extractor, Farga librarian,
+# Charradissa responder) cannot use an OAuth token and still need a real API key (Caissa#123).
+
 # xAI (Grok) API key — optional, for complementary Grok model support.
 # Create the k8s secret (and later seed to OpenBao).
 for ns in occitan-system agents; do

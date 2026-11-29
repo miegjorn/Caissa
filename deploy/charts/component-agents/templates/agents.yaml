@@ -1,3 +1,4 @@
+{{- if not (has .Values.anthropic.credentialType (list "api-key" "oauth")) }}{{ fail "anthropic.credentialType must be api-key or oauth" }}{{ end }}
 {{- range .Values.agents }}
 ---
 # ── {{ .name }} component agent ──────────────────────────────────────────────
@@ -137,6 +138,9 @@ spec:
                 secretKeyRef:
                   name: anthropic
                   key: api-key
+                  {{- if eq $.Values.anthropic.credentialType "oauth" }}
+                  optional: true
+                  {{- end }}
             # See guilhem.yaml's identical block for why this needs
             # ClaudeCommandExt::prefer_oauth_over_api_key (matrix_admin.rs) to
             # actually take effect over ANTHROPIC_API_KEY above.
@@ -145,7 +149,7 @@ spec:
                 secretKeyRef:
                   name: anthropic
                   key: oauth-token
-                  optional: true
+                  optional: {{ ne $.Values.anthropic.credentialType "oauth" }}
             - name: NATS_URL
               value: {{ $.Values.nats.url | quote }}
             - name: KROKI_URL
@@ -435,12 +439,15 @@ spec:
                     secretKeyRef:
                       name: anthropic
                       key: api-key
+                      {{- if eq $.Values.anthropic.credentialType "oauth" }}
+                      optional: true
+                      {{- end }}
                 - name: CLAUDE_CODE_OAUTH_TOKEN
                   valueFrom:
                     secretKeyRef:
                       name: anthropic
                       key: oauth-token
-                      optional: true
+                      optional: {{ ne $.Values.anthropic.credentialType "oauth" }}
               volumeMounts:
                 - name: caissa-config
                   mountPath: /workspace/caissa.toml

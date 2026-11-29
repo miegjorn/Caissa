@@ -392,7 +392,7 @@ async fn create_agent_job(
     let short_id = &uuid::Uuid::new_v4().to_string()[..8];
     let job_name = format!("agent-{}-{}-{}", domain, facet, short_id);
 
-    let env = vec![
+    let mut env = vec![
         env_val("DOMAIN", domain),
         env_val("FACET", facet),
         env_val("TASK", task),
@@ -405,19 +405,7 @@ async fn create_agent_job(
         env_val("ASSIGNMENT_REPLY_SUBJECT", reply_subject),
         env_val("NATS_URL", "nats://nervi-nats.occitan-system.svc.cluster.local:4222"),
         env_val("NERVI_MCP_URL", nervi_mcp_url),
-        // ANTHROPIC_API_KEY from the cluster secret (for claude* models)
-        EnvVar {
-            name: "ANTHROPIC_API_KEY".into(),
-            value_from: Some(EnvVarSource {
-                secret_key_ref: Some(SecretKeySelector {
-                    name: Some("anthropic".into()),
-                    key: "api-key".into(),
-                    optional: Some(false),
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
+        // Anthropic credentials from the cluster secret (for claude* models): see `anthropic_env_vars`.
         // Optional provider API keys for OpenAI-compatible shim (xAI, OpenAI, Qwen, …)
         EnvVar {
             name: "XAI_API_KEY".into(),
@@ -469,6 +457,7 @@ async fn create_agent_job(
         },
         farga_auth_env_var(),
     ];
+    env.extend(anthropic_env_vars(anthropic_credential_is_oauth()));
 
     let job = build_job(&job_name, domain, facet, session_id, namespace, image, env);
 
@@ -477,6 +466,38 @@ async fn create_agent_job(
         .map_err(|e| anyhow::anyhow!("k8s job create failed: {}", e))?;
 
     Ok(job_name)
+}
+
+/// Whether the cluster's Anthropic credential is a Claude OAuth token (`claude setup-token`, `sk-ant-oat…`) rather than a console
+/// API key. The dispatcher chart sets `ANTHROPIC_CREDENTIAL_TYPE=oauth` from `anthropic.credentialType` (Caissa#124); anything else,
+/// including unset, keeps today's behaviour.
+fn anthropic_credential_is_oauth() -> bool {
+    anthropic_credential_is_oauth_from(std::env::var("ANTHROPIC_CREDENTIAL_TYPE").ok().as_deref())
+}
+
+fn anthropic_credential_is_oauth_from(configured: Option<&str>) -> bool {
+    configured.map(|v| v.trim().eq_ignore_ascii_case("oauth")).unwrap_or(false)
+}
+
+/// The Anthropic credentials of a dispatched Job, from Secret `anthropic`.
+/// - `ANTHROPIC_API_KEY` (key `api-key`): required unless the credential type is `oauth` (then optional, so the Job starts with only
+///   an OAuth token in the Secret).
+/// - `CLAUDE_CODE_OAUTH_TOKEN` (key `oauth-token`): always optional. An OAuth token sent as `ANTHROPIC_API_KEY` is rejected (401),
+///   and Claude Code prefers the API key when both are set, so `sandbox/entrypoint.sh` drops `ANTHROPIC_API_KEY` when this one is
+///   present (the same rule as `prefer_oauth_over_api_key` for caissa-cli's own children).
+fn anthropic_env_vars(oauth: bool) -> Vec<EnvVar> {
+    let secret_env = |name: &str, key: &str, optional: bool| EnvVar {
+        name: name.into(),
+        value_from: Some(EnvVarSource {
+            secret_key_ref: Some(SecretKeySelector { name: Some("anthropic".into()), key: key.into(), optional: Some(optional) }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    vec![
+        secret_env("ANTHROPIC_API_KEY", "api-key", oauth),
+        secret_env("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token", true),
+    ]
 }
 
 /// `FARGA_AUTH_TOKEN` from the minter-written Secret (Farga#19, Caissa#80).
@@ -837,6 +858,44 @@ pub async fn run(port: u16) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn secret_ref(vars: &[EnvVar], name: &str) -> Option<(String, String, bool)> {
+        let r = vars.iter().find(|e| e.name == name)?.value_from.as_ref()?.secret_key_ref.as_ref()?.clone();
+        Some((r.name.unwrap_or_default(), r.key, r.optional.unwrap_or(false)))
+    }
+
+    #[test]
+    fn credential_type_defaults_to_api_key_and_only_oauth_switches() {
+        assert!(!anthropic_credential_is_oauth_from(None));
+        assert!(!anthropic_credential_is_oauth_from(Some("")));
+        assert!(!anthropic_credential_is_oauth_from(Some("api-key")));
+        assert!(anthropic_credential_is_oauth_from(Some("oauth")));
+        assert!(anthropic_credential_is_oauth_from(Some(" OAuth\n")));
+    }
+
+    #[test]
+    fn api_key_mode_keeps_the_required_api_key_and_adds_an_optional_oauth_token() {
+        let v = anthropic_env_vars(false);
+        assert_eq!(secret_ref(&v, "ANTHROPIC_API_KEY"), Some(("anthropic".into(), "api-key".into(), false)));
+        assert_eq!(secret_ref(&v, "CLAUDE_CODE_OAUTH_TOKEN"), Some(("anthropic".into(), "oauth-token".into(), true)));
+    }
+
+    #[test]
+    fn oauth_mode_sets_the_oauth_env_and_makes_the_api_key_optional() {
+        let v = anthropic_env_vars(true);
+        assert_eq!(secret_ref(&v, "CLAUDE_CODE_OAUTH_TOKEN"), Some(("anthropic".into(), "oauth-token".into(), true)));
+        assert_eq!(secret_ref(&v, "ANTHROPIC_API_KEY"), Some(("anthropic".into(), "api-key".into(), true)), "a Secret holding only an OAuth token must still start the Job");
+    }
+
+    #[test]
+    fn a_built_job_carries_the_oauth_env_var() {
+        let mut env = vec![env_val("DOMAIN", "d")];
+        env.extend(anthropic_env_vars(true));
+        let job = build_job("j", "d", "f", "s", "agents", "img", env);
+        let c = &job.spec.unwrap().template.spec.unwrap().containers[0];
+        let names: Vec<_> = c.env.as_ref().unwrap().iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"CLAUDE_CODE_OAUTH_TOKEN") && names.contains(&"ANTHROPIC_API_KEY"));
+    }
 
     #[test]
     fn build_job_sets_ghcr_pull_secret() {

@@ -1,3 +1,4 @@
+{{- if not (has .Values.anthropic.credentialType (list "api-key" "oauth")) }}{{ fail "anthropic.credentialType must be api-key or oauth" }}{{ end }}
 # Guilhem agent Deployment.
 # The pod runs a lightweight event listener (always on, ~0 cost).
 # Claude Code is only invoked when an event warrants a chronicle run.
@@ -302,7 +303,7 @@ spec:
                 secretKeyRef:
                   name: anthropic
                   key: api-key
-                  optional: false
+                  optional: {{ eq .Values.anthropic.credentialType "oauth" }}
             # Claude Code actually prefers ANTHROPIC_API_KEY over
             # CLAUDE_CODE_OAUTH_TOKEN when both are present in a process's
             # own environment (confirmed empirically, 2026-07-04 -- the
@@ -321,7 +322,7 @@ spec:
                 secretKeyRef:
                   name: anthropic
                   key: oauth-token
-                  optional: true
+                  optional: {{ ne .Values.anthropic.credentialType "oauth" }}
             # Optional provider keys for OpenAI-compatible shim (xAI, OpenAI, Qwen, …)
             - name: XAI_API_KEY
               valueFrom:

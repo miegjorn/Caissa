@@ -36,6 +36,9 @@ jobs:
       - name: Test sandbox endpoint validator (SSRF guard)
         run: sh sandbox/test-validate-endpoint.sh
 
+      - name: Test the entrypoint OAuth precedence (Caissa#124)
+        run: sh sandbox/test-entrypoint-oauth.sh
+
       # caissa-core → amassada-core → fondament-core (transitive path deps),
       # plus corrier-core and nervi-core (Corrièr Matrix-gateway cutover).
       # Check out all four upstream repos as named build contexts.
