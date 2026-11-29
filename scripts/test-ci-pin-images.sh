@@ -28,7 +28,11 @@ chmod +x "$T/remote.git/hooks/pre-receive"
 work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C1" >"$T/out" 2>&1 ) && rc=0 || rc=$?
 [ "$rc" -eq 0 ] && grep -q 'attempt 2' "$T/out" && ok "after a lost push the script retries and succeeds (attempt 2)" || { bad "race retry (rc=$rc)"; cat "$T/out" >&2; }
 want="sha-$(printf '%s' "$C1" | cut -c1-7)"
-[ "$(tick)" = "$want" ] && [ "$(sandbox)" = "guilhem-$want" ] && ok "both the caissa pin and the guilhem sandbox pin carry this build's sha after the retry" || bad "pins after retry: tick=$(tick) sandbox=$(sandbox) want=$want"
+[ "$(tick)" = "$want" ] && [ "$(sandbox)" = "guilhem-$want" ] && ok "both the caissa pin and the guilhem sandbox pin carry this build's sha after the retry"
+agent="$(val deploy/charts/dispatcher/values.yaml | sed -nE 's/^agentImage: .*:(guilhem-sha-[0-9a-f]+).*/\1/p')"
+[ "$agent" = "guilhem-$want" ] && ok "the dispatcher agentImage is pinned too" || bad "dispatcher agentImage is '$agent', want guilhem-$want"
+ca="$(val deploy/charts/component-agents/values.yaml | grep -oE 'guilhem-sha-[0-9a-f]+' | head -1)"
+[ "$ca" = "guilhem-$want" ] && ok "the component-agents sandbox image is pinned" || bad "component-agents image is '$ca'" || bad "pins after retry: tick=$(tick) sandbox=$(sandbox) want=$want"
 rm -f "$T/remote.git/hooks/pre-receive"
 
 # 2) a newer build pins; then the OLDER build arrives late and must not overwrite it
@@ -42,6 +46,16 @@ before="$(git -C "$T/remote.git" rev-parse main)"
 work; ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 )
 [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ok "re-running the same build changes nothing" || bad "re-run changed main"
 bash scripts/ci-pin-images.sh notasha >/dev/null 2>&1 && bad "a non-sha argument was accepted" || ok "a non-sha argument is refused"
+
+# 3b) a renamed key must FAIL the step (not silently stay on an old sha), and nothing is pushed
+for spec in "deploy/charts/guilhem/values.yaml:s/^image:/imageX:/" "deploy/charts/component-agents/values.yaml:s/^image:/imageX:/" "deploy/charts/dispatcher/values.yaml:s/^agentImage:/agentImageX:/"; do
+  f="${spec%%:*}"; expr="${spec#*:}"
+  work; good="$(git -C "$T/remote.git" rev-parse main)"; ( cd "$T/w" && sed -E "$expr" "$f" > "$f.n" && mv "$f.n" "$f" && git add -A && git commit -q -m mutate && git push -q origin HEAD:main )
+  before="$(git -C "$T/remote.git" rev-parse main)"
+  ( cd "$T/w" && bash scripts/ci-pin-images.sh "$C2" >"$T/out" 2>&1 ) && bad "a missing pin key was accepted ($f)" || { grep -q 'was found to pin' "$T/out" && ok "a renamed key in $f fails the pin step loudly"; } || bad "missing-key handling for $f: $(cat "$T/out")"
+  # restore the remote for the next case
+  git -C "$T/remote.git" update-ref refs/heads/main "$good"
+done
 
 # 4) a commit that is NOT on main (a feature-branch run) must never be pinned or pushed
 work; ( cd "$T/w" && git checkout -q -b feature && echo f > ff && git add ff && git commit -q -m feat && git rev-parse HEAD > "$T/cf" )
