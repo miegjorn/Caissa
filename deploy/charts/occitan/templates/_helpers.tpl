@@ -28,6 +28,8 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: openbao-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
@@ -115,6 +117,8 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: gardian-oidc-policy
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
@@ -142,6 +146,8 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: element-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
@@ -173,6 +179,8 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: charradissa-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}

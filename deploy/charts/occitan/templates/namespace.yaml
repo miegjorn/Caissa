@@ -2,6 +2,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: occitan-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
 ---
@@ -9,5 +11,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: agents
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
   labels:
     {{- include "occitan.labels" . | nindent 4 }}

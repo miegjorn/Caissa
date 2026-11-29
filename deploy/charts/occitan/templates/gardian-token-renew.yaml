@@ -9,6 +9,8 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: gardian-bao-token-renew
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}

@@ -22,6 +22,8 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: openbao-token-renew-{{ $t.name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
   namespace: {{ $t.ns }}
   labels:
     {{- include "occitan.labels" $ | nindent 4 }}
