@@ -95,6 +95,26 @@ for args in "deploy/charts/occitan" "deploy/charts/occitan --set gardian.tokenSt
 done
 if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"; else fail=1; fi
 
+step "OpenBao entrypoint behaviour (fake bao, offline): key on stdin, failed unseal fails the container (Caissa#91)"
+if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint test" >&2; fail=1; fi
+
+step "no --from-literal in scripts or install docs (a literal puts the value in kubectl's command line; Caissa#91)"
+hits="$(grep -rnE --include='*.sh' --include='*.md' -e '--from-literal' scripts docs/install.md | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh' || true)"
+if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
+
+step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
+ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"
+if [ -z "$ep" ]; then echo "FAIL: could not extract the OpenBao entrypoint from the render" >&2; fail=1
+else
+  # Comment lines are ignored. Any `operator unseal` invocation, or a sys/unseal write that is not fed by key=-, is a leak.
+  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#')"
+  if printf '%s\n' "$code" | grep -qE 'operator[[:space:]]+unseal'; then echo "FAIL: entrypoint uses 'bao operator unseal' (key in argv)" >&2; fail=1; fi
+  if printf '%s\n' "$code" | grep -E 'sys/unseal' | grep -vqE 'key=-'; then echo "FAIL: entrypoint writes sys/unseal without key=- (key in argv)" >&2; fail=1; fi
+  if ! printf '%s\n' "$code" | grep -qE 'sys/unseal key=-'; then echo "FAIL: entrypoint no longer unseals via 'sys/unseal key=-'" >&2; fail=1; fi
+  # Whatever follows `bao write sys/unseal` (minus the `< "$UNSEAL_FILE"` redirect) must not expand a variable or substitution.
+  if printf '%s\n' "$code" | grep -E 'bao write sys/unseal' | sed -E 's/< "\$UNSEAL_FILE"//; s/^.*bao write sys\/unseal//' | grep -qE '\$'; then echo "FAIL: entrypoint expands a variable on the unseal command line" >&2; fail=1; fi
+fi
+
 step "scoped OpenBao tokens for the fetch-tokens consumers (Caissa#86): no consumer may keep the root Secret once selected"
 tok_fail=0
 # every BAO_TOKEN env entry in a rendered chart, as the Secret name it reads
@@ -141,6 +161,16 @@ done
 check_chart deploy/charts/occitan --set openbaoKubernetesAuth.enabled=true
 [ "$ka_fail" -eq 0 ] || fail=1
 
+step "Caissa ships no competing ArgoCD root or project (Occitan is the single root; Caissa#129)"
+if grep -rlE '^kind: (AppProject)|name: occitan-root' deploy/argocd 2>/dev/null | grep -q .; then echo "FAIL: deploy/argocd defines an AppProject or occitan-root; Occitan owns those" >&2; fail=1
+else
+  # Occitan owns these: corrier fondament guilhem minio nervi occitan via deploy/apps/, and dispatcher + component-agents as manual-apply
+  # manifests in Occitan/deploy/apps-manual/ (applied by hand with kubectl apply -f)
+  owned="occitan guilhem minio fondament nervi corrier dispatcher component-agents"; bad_app=0
+  for f in deploy/argocd/apps/*.yaml; do [ -e "$f" ] || continue; n="$(awk '/^kind: Application/{k=1} k&&/^  name:/{print $2; exit}' "$f")"; for o in $owned; do [ "$n" = "$o" ] && { echo "FAIL: $f defines Application $n, which Occitan's root owns" >&2; bad_app=1; fail=1; }; done; done
+  [ "$bad_app" -eq 0 ] && echo "ok: no AppProject, no occitan-root, no Application owned by Occitan's root under deploy/argocd"
+fi
+
 step "anthropic.credentialType (Caissa#124): default unchanged, oauth makes the OAuth key required and the API key optional"
 ac_fail=0
 # optional flag of each credential env var, read within that variable's own block ("none" when the line is absent)
@@ -161,18 +191,34 @@ done
 step "pin-caissa-image.sh pins every use of the caissa image to sha-<short> (Caissa#121)"
 pin_fail=0
 pt="$(mktemp -d)"; cp -r deploy "$pt/"; scripts/pin-caissa-image.sh abcdef1234567 "$pt" >/dev/null
-for c in guilhem occitan; do
+for c in guilhem occitan dispatcher; do
   set -- ; [ "$c" = occitan ] && set -- --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true
-  if helm template ci "$pt/deploy/charts/$c" "$@" | grep -E 'ghcr.io/miegjorn/caissa(:latest)?$|ghcr.io/miegjorn/caissa:latest' | grep -q .; then echo "FAIL: $c still renders a floating caissa image after pinning" >&2; pin_fail=1
+  rendered="$(helm template ci "$pt/deploy/charts/$c" "$@")"
+  if grep -E 'ghcr.io/miegjorn/caissa(:latest|"?$)' <<<"$rendered" | grep -q .; then echo "FAIL: $c still renders a floating caissa image after pinning" >&2; pin_fail=1
   else echo "ok: $c renders no floating caissa image after pinning"; fi
-  helm template ci "$pt/deploy/charts/$c" "$@" | grep -q 'caissa:sha-abcdef1' && echo "ok: $c uses caissa:sha-abcdef1" || { echo "FAIL: $c does not use the pinned tag" >&2; pin_fail=1; }
+  grep -q 'caissa:sha-abcdef1' <<<"$rendered" && echo "ok: $c uses caissa:sha-abcdef1" || { echo "FAIL: $c does not use the pinned tag" >&2; pin_fail=1; }
 done
 helm template ci "$pt/deploy/charts/occitan" | grep -E 'caissa' | grep -E 'image:' | grep -vq 'sha-abcdef1' && { echo "FAIL: a caissa image in the occitan chart is not pinned" >&2; pin_fail=1; } || true
-pol="$(helm template ci "$pt/deploy/charts/guilhem" | awk '/caissa:sha-abcdef1/{f=1} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
-[ "$pol" = "IfNotPresent " ] && echo "ok: pinned sidecars use IfNotPresent" || { echo "FAIL: pinned sidecars pull policy is '[$pol]'" >&2; pin_fail=1; }
-# a renamed key must break the pin script loudly, not silently stop pinning
-mkdir -p "$pt/bad"; cp -r deploy "$pt/bad/"; sed -i 's/^caissaImage:/caissaImageX:/' "$pt/bad/deploy/charts/guilhem/values.yaml"
-scripts/pin-caissa-image.sh abcdef1234567 "$pt/bad" >/dev/null 2>&1 && { echo "FAIL: pin script accepted a values file without caissaImage" >&2; pin_fail=1; } || echo "ok: the pin script fails when a value cannot be found"
+for pair in "guilhem:IfNotPresent" "dispatcher:IfNotPresent"; do
+  c="${pair%%:*}"; want="${pair##*:}"
+  pol="$(helm template ci "$pt/deploy/charts/$c" | awk '/caissa:sha-abcdef1/{f=1} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
+  [ "$pol" = "$want " ] && echo "ok: pinned $c image uses $want" || { echo "FAIL: pinned $c pull policy is '[$pol]'" >&2; pin_fail=1; }
+done
+# only an immutable-looking reference gets IfNotPresent: an untagged image or :main keeps pulling
+for ref in "ghcr.io/miegjorn/caissa" "ghcr.io/miegjorn/caissa:main"; do
+  pol="$(helm template ci deploy/charts/guilhem --set "caissaImage=$ref" | awk -v r="image: $ref" '$0 ~ /^ *image: /{f=($0 ~ ("^ *" r "$"))} f&&/imagePullPolicy/{print $2; f=0}' | sort -u | tr '\n' ' ')"
+  [ "$pol" = "Always " ] && echo "ok: '$ref' keeps pullPolicy Always" || { echo "FAIL: '$ref' pull policy is '[$pol]', want Always" >&2; pin_fail=1; }
+done
+# a renamed or removed key must break the pin script loudly, and the check must be per block (removing fargaWriteToken.imageTag must NOT
+# be satisfied by tickPoller.imageTag being pinned)
+for mut in "caissaImage:caissaImageX:deploy/charts/guilhem/values.yaml:s/^caissaImage:/caissaImageX:/" \
+           "fargaWriteToken:imageTag:deploy/charts/occitan/values.yaml:/^fargaWriteToken:/,/^[a-zA-Z]/ s/^  imageTag:/  imageTagX:/" \
+           "dispatcher:tag:deploy/charts/dispatcher/values.yaml:s/^  tag:/  tagX:/"; do
+  IFS=: read -r _n _k file expr <<<"$mut"
+  rm -rf "$pt/bad"; mkdir -p "$pt/bad"; cp -r deploy "$pt/bad/"
+  sed -E "$expr" "$pt/bad/$file" > "$pt/bad/x" && cat "$pt/bad/x" > "$pt/bad/$file"
+  scripts/pin-caissa-image.sh abcdef1234567 "$pt/bad" >/dev/null 2>&1 && { echo "FAIL: the pin script accepted a missing value ($_n)" >&2; pin_fail=1; } || echo "ok: the pin script fails when $_n cannot be found"
+done
 rm -rf "$pt"
 [ "$pin_fail" -eq 0 ] || fail=1
 

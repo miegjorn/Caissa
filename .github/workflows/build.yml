@@ -98,6 +98,10 @@ jobs:
   build-guilhem:
     needs: build
     runs-on: ubuntu-latest
+    # serialise the jobs that commit chart pins to main (a later build must not overtake an earlier one mid-push)
+    concurrency:
+      group: chart-image-pin
+      cancel-in-progress: false
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
@@ -186,10 +190,18 @@ jobs:
             deploy/charts/component-agents/values.yaml
           # The lean `caissa` image (tick-poller, token minter, matrix bootstrap, guilhem sidecars) is pinned to the sha that `build` just
           # pushed, instead of floating on :latest (Caissa#121).
-          bash scripts/pin-caissa-image.sh "$SHA"
           git config user.name "caissa-ci"
           git config user.email "ci@miegjorn.dev"
-          git add deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml deploy/charts/occitan/values.yaml
-          git diff --staged --quiet || git commit -m "chore(ci): update guilhem and caissa images to sha-$SHA [skip ci]"
-          git pull --rebase origin main
-          git push
+          # Two builds can race here (each commits to main). A bounded retry: on a failed push, drop our commit, take the new main, redo the
+          # edit (the pin script is idempotent) and push again. The job-level `concurrency` group below also serialises the pin steps.
+          for attempt in 1 2 3 4 5; do
+            bash scripts/pin-caissa-image.sh "$SHA"
+            git add deploy/charts/guilhem/values.yaml deploy/charts/component-agents/values.yaml deploy/charts/occitan/values.yaml deploy/charts/dispatcher/values.yaml
+            git diff --staged --quiet || git commit -m "chore(ci): update guilhem and caissa images to sha-$SHA [skip ci]"
+            if git pull --rebase origin main && git push; then exit 0; fi
+            echo "push failed (attempt $attempt); resetting to origin/main and retrying" >&2
+            git rebase --abort 2>/dev/null || true
+            git fetch origin main && git reset --hard origin/main
+            sleep $((attempt * 3))
+          done
+          echo "could not push the image pin after 5 attempts" >&2; exit 1
