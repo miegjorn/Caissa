@@ -189,16 +189,26 @@ kubectl create namespace agents
 # Anthropic API key — consumed directly via env by Amassada/Charradissa/Guilhem.
 # (Also seeded into OpenBao below; this env copy is the bootstrap until everything
 # resolves through Gardian.)
+# (bash only: `<(...)` passes the key to kubectl as a file descriptor, so it never appears in a command line.)
 for ns in occitan-system agents; do
   kubectl create secret generic anthropic -n "$ns" \
-    --from-literal=api-key="${ANTHROPIC_API_KEY}"
+    --from-file=api-key=<(printf '%s' "${ANTHROPIC_API_KEY}")
 done
+
+# Using a Claude OAuth token (from `claude setup-token`, sk-ant-oat...) instead of a console API key (Caissa#124)?
+# It must NOT go in `api-key`: the claude CLI would send it as x-api-key and get 401. Store it under `oauth-token`
+# (wired to CLAUDE_CODE_OAUTH_TOKEN; the `claude` children drop ANTHROPIC_API_KEY when it is present) and set
+# `anthropic.credentialType: oauth` in the guilhem, component-agents and dispatcher chart values, which makes `oauth-token`
+# required and `api-key` optional (dispatched Jobs included). `api-key` may then hold a console key or be absent.
+#   kubectl create secret generic anthropic -n agents --from-file=oauth-token=<(printf '%s' "$CLAUDE_CODE_OAUTH_TOKEN")
+# Limit: components that call api.anthropic.com directly with x-api-key (Amassada dispatch/graph extractor, Farga librarian,
+# Charradissa responder) cannot use an OAuth token and still need a real API key (Caissa#123).
 
 # xAI (Grok) API key — optional, for complementary Grok model support.
 # Create the k8s secret (and later seed to OpenBao).
 for ns in occitan-system agents; do
   kubectl create secret generic xai -n "$ns" \
-    --from-literal=api-key="${XAI_API_KEY}" 2>/dev/null || true
+    --from-file=api-key=<(printf '%s' "${XAI_API_KEY}") 2>/dev/null || true
 done
 ```
 
@@ -313,9 +323,11 @@ kubectl create secret generic registry-creds \
 Create an ArgoCD CI token for pipeline-triggered syncs:
 
 ```bash
-argocd account generate-token --account admin > /tmp/argocd-token
+# bash only. The token goes to kubectl as a file descriptor (no world-readable /tmp file, nothing in a command line);
+# (`pipefail` makes an argocd failure fail the Secret instead of creating an empty one; check `kubectl get secret argocd-ci-token -n argo -o jsonpath='{.data.token}'` is non-empty.)
+# `tr -d '\n'` keeps it newline-free, which the pipeline's `--auth-token "$(ARGOCD_TOKEN)"` needs.
 kubectl create secret generic argocd-ci-token \
-  --from-literal=token="$(cat /tmp/argocd-token)" \
+  --from-file=token=<(set -o pipefail; argocd account generate-token --account admin | tr -d '\n') \
   -n argo
 ```
 
@@ -567,7 +579,12 @@ namespaces:
 The `as_token` value must match the `charradissa` k8s secret (`as-token` key) in
 `occitan-system`. To rotate it:
 
-1. Update the k8s secret: `kubectl create secret generic charradissa -n occitan-system --from-literal=as-token="<new>" --dry-run=client -o yaml | kubectl apply -f -`
+1. Update the k8s secret (bash; read the new token without echoing it or putting it in a command line):
+   `read -rs NEW_AS_TOKEN; kubectl create secret generic charradissa -n occitan-system --from-file=as-token=<(printf '%s' "$NEW_AS_TOKEN") --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -; unset NEW_AS_TOKEN`
+   (Secrets created before this change keep the OLD value in their `kubectl.kubernetes.io/last-applied-configuration` annotation, which
+   `kubectl get secret -o yaml` shows and server-side apply does not remove. One time per Secret, drop it:
+   `kubectl annotate secret <name> -n <ns> kubectl.kubernetes.io/last-applied-configuration-`; for `openbao` in `occitan-system` and `agents`,
+   `ghcr-creds`, `charradissa`, `anthropic`, `xai`, `argocd-ci-token`.)
 2. Update the registration file in Synapse's `/data` and restart Synapse.
 3. Restart charradissa: `kubectl rollout restart deploy/charradissa -n occitan-system`
 

@@ -49,11 +49,14 @@ echo "  unseal-key: read (len=${#UNSEAL})"
 echo "  root-token: read (len=${#TOKEN})"
 
 echo "=== patching openbao k8s Secret in namespaces: ${NAMESPACES[*]} ==="
+# --server-side: a client-side apply would store the root token and unseal key in the last-applied-configuration annotation
+# (`kubectl get secret -o yaml` shows it). Secrets applied client-side before this change keep the OLD annotation: drop it once with
+#   kubectl annotate secret openbao -n <ns> kubectl.kubernetes.io/last-applied-configuration-
 for ns in "${NAMESPACES[@]}"; do
   kubectl create secret generic openbao -n "$ns" \
     --from-file=token=<(printf '%s' "$TOKEN") \
     --from-file=unseal-key=<(printf '%s' "$UNSEAL") \
-    --dry-run=client -o yaml | kubectl apply -f - 2>&1 | tail -1
+    --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f - 2>&1 | tail -1
   echo "  ✓ $ns"
 done
 

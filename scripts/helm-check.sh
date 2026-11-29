@@ -95,6 +95,26 @@ for args in "deploy/charts/occitan" "deploy/charts/occitan --set gardian.tokenSt
 done
 if [ "$unpinned" -eq 0 ]; then echo "ok: every rendered OpenBao image is pinned"; else fail=1; fi
 
+step "OpenBao entrypoint behaviour (fake bao, offline): key on stdin, failed unseal fails the container (Caissa#91)"
+if ! scripts/test-openbao-entrypoint.sh; then echo "FAIL: openbao-entrypoint test" >&2; fail=1; fi
+
+step "no --from-literal in scripts or install docs (a literal puts the value in kubectl's command line; Caissa#91)"
+hits="$(grep -rnE --include='*.sh' --include='*.md' -e '--from-literal' scripts docs/install.md | grep -v 'scripts/test-' | grep -v 'scripts/helm-check.sh' || true)"
+if [ -n "$hits" ]; then echo "$hits" >&2; echo "FAIL: --from-literal found (use --from-file=<(printf ...))" >&2; fail=1; else echo "ok: no --from-literal"; fi
+
+step "OpenBao entrypoint keeps the unseal key out of command lines (Caissa#91)"
+ep="$(helm template ci deploy/charts/occitan | awk '/^  entrypoint.sh: \|/{f=1;next} f&&/^---/{exit} f')"
+if [ -z "$ep" ]; then echo "FAIL: could not extract the OpenBao entrypoint from the render" >&2; fail=1
+else
+  # Comment lines are ignored. Any `operator unseal` invocation, or a sys/unseal write that is not fed by key=-, is a leak.
+  code="$(printf '%s\n' "$ep" | grep -vE '^[[:space:]]*#')"
+  if printf '%s\n' "$code" | grep -qE 'operator[[:space:]]+unseal'; then echo "FAIL: entrypoint uses 'bao operator unseal' (key in argv)" >&2; fail=1; fi
+  if printf '%s\n' "$code" | grep -E 'sys/unseal' | grep -vqE 'key=-'; then echo "FAIL: entrypoint writes sys/unseal without key=- (key in argv)" >&2; fail=1; fi
+  if ! printf '%s\n' "$code" | grep -qE 'sys/unseal key=-'; then echo "FAIL: entrypoint no longer unseals via 'sys/unseal key=-'" >&2; fail=1; fi
+  # Whatever follows `bao write sys/unseal` (minus the `< "$UNSEAL_FILE"` redirect) must not expand a variable or substitution.
+  if printf '%s\n' "$code" | grep -E 'bao write sys/unseal' | sed -E 's/< "\$UNSEAL_FILE"//; s/^.*bao write sys\/unseal//' | grep -qE '\$'; then echo "FAIL: entrypoint expands a variable on the unseal command line" >&2; fail=1; fi
+fi
+
 step "scoped OpenBao tokens for the fetch-tokens consumers (Caissa#86): no consumer may keep the root Secret once selected"
 tok_fail=0
 # every BAO_TOKEN env entry in a rendered chart, as the Secret name it reads
@@ -151,6 +171,23 @@ else
   [ "$bad_app" -eq 0 ] && echo "ok: no AppProject, no occitan-root, no Application owned by Occitan's root under deploy/argocd"
 fi
 
+step "anthropic.credentialType (Caissa#124): default unchanged, oauth makes the OAuth key required and the API key optional"
+ac_fail=0
+# optional flag of each credential env var, read within that variable's own block ("none" when the line is absent)
+cred_flags() { awk '/- name: /{cur=($3=="ANTHROPIC_API_KEY")?"api":(($3=="CLAUDE_CODE_OAUTH_TOKEN")?"oauth":""); if(cur!="")seen[cur]="none"; next} cur!=""&&/optional:/{seen[cur]=$2} END{for(k in seen)print k":"seen[k]}' | sort -u | tr '\n' ' '; }
+for chart in guilhem component-agents; do
+  d_api="$(helm template ci "deploy/charts/$chart" | cred_flags)"
+  d_oa="$(helm template ci "deploy/charts/$chart" --set anthropic.credentialType=oauth | cred_flags)"
+  case "$d_api" in "api:false oauth:true "|"api:none oauth:true ") echo "ok: $chart default: API key required, OAuth key optional" ;; *) echo "FAIL: $chart default flags are '[$d_api]'" >&2; ac_fail=1 ;; esac
+  [ "$d_oa" = "api:true oauth:false " ] && echo "ok: $chart oauth: API key optional, OAuth key required" || { echo "FAIL: $chart oauth flags are '[$d_oa]'" >&2; ac_fail=1; }
+done
+helm template ci deploy/charts/dispatcher | grep -q ANTHROPIC_CREDENTIAL_TYPE && { echo "FAIL: dispatcher renders ANTHROPIC_CREDENTIAL_TYPE by default" >&2; ac_fail=1; } || echo "ok: dispatcher default render has no ANTHROPIC_CREDENTIAL_TYPE"
+helm template ci deploy/charts/dispatcher --set anthropic.credentialType=oauth | grep -A1 ANTHROPIC_CREDENTIAL_TYPE | grep -q '"oauth"' && echo "ok: dispatcher passes oauth to the Job builder" || { echo "FAIL: dispatcher does not pass oauth" >&2; ac_fail=1; }
+for chart in guilhem component-agents dispatcher; do
+  helm template ci "deploy/charts/$chart" --set anthropic.credentialType=bogus >/dev/null 2>&1 && { echo "FAIL: $chart accepts an unknown credentialType" >&2; ac_fail=1; } || echo "ok: $chart refuses an unknown credentialType"
+done
+[ "$ac_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)
@@ -169,6 +206,41 @@ if ! scripts/test-setup-gardian-token-store.sh; then echo "FAIL: setup-gardian-t
 
 step "verify-gardian-networkpolicy.sh decision logic (stubbed kubectl, offline)"
 if ! scripts/test-verify-gardian-networkpolicy.sh; then echo "FAIL: verify-gardian-networkpolicy test" >&2; fail=1; fi
+
+step "OpenBao policy templates: exact blocks and capabilities (Caissa#106)"
+# Parse the HCL path blocks instead of grepping: comments are stripped, every block must be found, and the capabilities of each
+# block must be EXACTLY the expected set (a renamed glob, an extra block, a `+` wildcard or an indented second path all fail).
+if python3 -I - deploy/openbao/policies <<'PY'
+import re, sys, pathlib
+d = pathlib.Path(sys.argv[1])
+def blocks(name):
+    txt = "\n".join(l for l in (d / name).read_text().splitlines() if not l.lstrip().startswith("#"))
+    rest = re.sub(r'path\s+"([^"]*)"\s*\{\s*capabilities\s*=\s*\[([^\]]*)\]\s*\}', "", txt)
+    if rest.strip():
+        raise SystemExit(f"{name}: unparsed text outside path blocks: {rest.strip()[:80]!r}")
+    return [(m.group(1), [c.strip().strip('"') for c in m.group(2).split(",") if c.strip()])
+            for m in re.finditer(r'path\s+"([^"]*)"\s*\{\s*capabilities\s*=\s*\[([^\]]*)\]\s*\}', txt)]
+def expect(name, want):
+    got = blocks(name)
+    if sorted((p, sorted(c)) for p, c in got) != sorted((p, sorted(c)) for p, c in want):
+        raise SystemExit(f"{name}: blocks differ.\n  got:  {got}\n  want: {want}")
+    for p, _ in got:
+        if re.search(r'[*+]', p.replace("/*", "", 1) if p.endswith("/*") else p):
+            raise SystemExit(f"{name}: wildcard in path {p!r}")
+expect("provisioner-read.hcl.tmpl", [("__MOUNT__/data/__ORG__/synapse-admin-token", ["read"])])
+expect("gardian-read.hcl.tmpl", [("__MOUNT__/data/__ORG__/*", ["read"]),
+                                  ("__MOUNT__/metadata/__ORG__/*", ["read", "list"])])
+# the directory must hold exactly these templates: a new broad .hcl.tmpl must be reviewed here, not slip in unchecked
+have = sorted(p.name for p in d.iterdir() if p.is_file())
+want = ["gardian-read.hcl.tmpl", "gardian-token-store.hcl.tmpl", "provisioner-read.hcl.tmpl"]
+if have != want:
+    raise SystemExit(f"policy templates differ from the reviewed set: {have} != {want}")
+expect("gardian-token-store.hcl.tmpl", [("__MOUNT__/data/__PREFIX__/*", ["create", "read", "update"]),
+                                         ("__MOUNT__/metadata/__PREFIX__/*", ["read", "list", "delete"])])
+print("ok")
+PY
+then echo "ok: the three policy templates have exactly the reviewed blocks and capabilities, and nothing else is in the directory"; else echo "FAIL: policy template guard" >&2; fail=1; fi
+
 
 step "setup-openbao-kubernetes-auth.sh (stubbed kubectl/bao, offline)"
 if ! scripts/test-setup-openbao-kubernetes-auth.sh; then echo "FAIL: setup-openbao-kubernetes-auth test" >&2; fail=1; fi

@@ -14,6 +14,11 @@ agentsNamespace: agents
 # docs/runbooks/openbao-consumer-tokens.md
 openbaoTokenSecret: openbao
 
+# How the Secret `anthropic` is used by dispatched Jobs (Caissa#124): `api-key` (default) or `oauth` (OAuth token under key
+# `oauth-token`, e.g. from `claude setup-token`; ANTHROPIC_API_KEY then optional). See docs/install.md.
+anthropic:
+  credentialType: api-key
+
 fargaUrl: http://farga.occitan-system.svc.cluster.local:7500
 fargaMcpUrl: http://farga.occitan-system.svc.cluster.local:7500/mcp
 

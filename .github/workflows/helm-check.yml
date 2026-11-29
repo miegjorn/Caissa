@@ -21,6 +21,8 @@ on:
       - 'scripts/init-openbao.sh'
       - 'scripts/refresh-ghcr-creds.sh'
       - 'scripts/test-tokens-off-argv.sh'
+      - 'scripts/test-openbao-entrypoint.sh'
+      - 'scripts/matrix-reset.sh'
       - '.github/workflows/helm-check.yml'
 
 permissions:

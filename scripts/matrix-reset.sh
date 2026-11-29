@@ -227,8 +227,9 @@ ${NEW_ROUTES}
 TOML
 )
 
+# The TOML is passed as a file descriptor rather than an argument (it only holds room IDs and URLs today, but must never put a value in argv).
 kubectl create configmap charradissa-config \
-  --from-literal="charradissa.toml=${NEW_TOML}" \
+  --from-file=charradissa.toml=<(printf '%s' "$NEW_TOML") \
   -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
 
 green "charradissa-config updated"
