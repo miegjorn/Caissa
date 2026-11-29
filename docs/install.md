@@ -191,16 +191,17 @@ kubectl create namespace agents
 # Anthropic API key — consumed directly via env by Amassada/Charradissa/Guilhem.
 # (Also seeded into OpenBao below; this env copy is the bootstrap until everything
 # resolves through Gardian.)
+# (bash only: `<(...)` passes the key to kubectl as a file descriptor, so it never appears in a command line.)
 for ns in occitan-system agents; do
   kubectl create secret generic anthropic -n "$ns" \
-    --from-literal=api-key="${ANTHROPIC_API_KEY}"
+    --from-file=api-key=<(printf '%s' "${ANTHROPIC_API_KEY}")
 done
 
 # xAI (Grok) API key — optional, for complementary Grok model support.
 # Create the k8s secret (and later seed to OpenBao).
 for ns in occitan-system agents; do
   kubectl create secret generic xai -n "$ns" \
-    --from-literal=api-key="${XAI_API_KEY}" 2>/dev/null || true
+    --from-file=api-key=<(printf '%s' "${XAI_API_KEY}") 2>/dev/null || true
 done
 ```
 
@@ -317,7 +318,7 @@ Create an ArgoCD CI token for pipeline-triggered syncs:
 ```bash
 argocd account generate-token --account admin > /tmp/argocd-token
 kubectl create secret generic argocd-ci-token \
-  --from-literal=token="$(cat /tmp/argocd-token)" \
+  --from-file=token=/tmp/argocd-token \
   -n argo
 ```
 
@@ -569,7 +570,7 @@ namespaces:
 The `as_token` value must match the `charradissa` k8s secret (`as-token` key) in
 `occitan-system`. To rotate it:
 
-1. Update the k8s secret: `kubectl create secret generic charradissa -n occitan-system --from-literal=as-token="<new>" --dry-run=client -o yaml | kubectl apply -f -`
+1. Update the k8s secret: `kubectl create secret generic charradissa -n occitan-system --from-file=as-token=<(printf '%s' "$NEW_AS_TOKEN") --dry-run=client -o yaml | kubectl apply -f -`
 2. Update the registration file in Synapse's `/data` and restart Synapse.
 3. Restart charradissa: `kubectl rollout restart deploy/charradissa -n occitan-system`
 

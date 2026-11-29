@@ -227,8 +227,9 @@ ${NEW_ROUTES}
 TOML
 )
 
+# The TOML carries tokens: pass it as a file descriptor, never as an argument (visible in ps and the API audit).
 kubectl create configmap charradissa-config \
-  --from-literal="charradissa.toml=${NEW_TOML}" \
+  --from-file=charradissa.toml=<(printf '%s' "$NEW_TOML") \
   -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
 
 green "charradissa-config updated"
