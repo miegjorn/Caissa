@@ -254,6 +254,12 @@ synapse:
   # Registration is open by default for local dev. Disable in production:
   enableRegistration: true
   reportStats: false
+  # Image tag (of charradissa.image) for Synapse's `generate-registration` init container, which runs `charradissa-daemon
+  # --generate-registration`. REQUIRED when charradissa.appservice.enabled, and deliberately NOT charradissa.imageTag: Charradissa's
+  # CI rewrites that on every merge, and a changed init-container image rolls Synapse (about a minute, Element sessions dropped).
+  # CI never touches this key. Bump it ON PURPOSE (one Synapse roll) in the PR that changes the registration output (namespace
+  # regexes, url, sender_localpart). Caissa#160.
+  registrationImageTag: sha-0e74c42
   # Service type for the `synapse` Service: LoadBalancer (default, unchanged), ClusterIP or NodePort. On kind a LoadBalancer never gets
   # an address and stays Progressing in ArgoCD; ClusterIP/NodePort avoids that. `kubectl port-forward svc/synapse` works with every
   # type. Changing it on a live cluster rewrites the Service (see docs/runbooks/service-types.md).
