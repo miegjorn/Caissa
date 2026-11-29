@@ -4,6 +4,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: element
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
@@ -17,7 +19,7 @@ spec:
     metadata:
       annotations:
         {{- /* Rolls the pod when the ConfigMap it mounts changes; otherwise a changed script/config only takes effect at the next restart (Caissa#140). */}}
-        checksum/config: {{ include "occitan.element.configmap" . | sha256sum }}
+        checksum/config: {{ regexReplaceAll "(?m)^  annotations:\n    argocd[^\n]*\n" (include "occitan.element.configmap" .) "" | sha256sum }}
       labels:
         {{- include "occitan.selectorLabels" (dict "component" "element" "context" .) | nindent 8 }}
     spec:
@@ -55,6 +57,8 @@ apiVersion: v1
 kind: Service
 metadata:
   name: element
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}

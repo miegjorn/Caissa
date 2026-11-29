@@ -285,6 +285,47 @@ s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=htt
 step "ci-pin-images.sh: retry redoes all edits, an older build cannot overwrite a newer pin (local bare repo, offline)"
 if ! scripts/test-ci-pin-images.sh; then echo "FAIL: ci-pin-images test" >&2; fail=1; fi
 
+step "ArgoCD sync-waves inside the occitan chart: every resource annotated, dependency order respected, no wave waits on a LoadBalancer Service (Caissa#146)"
+sw_fail=0
+for flags in "" "--set authentik.enabled=true --set fargaWriteToken.enabled=true --set gardian.adminSecrets.enabled=true --set openbaoTokens.enabled=true --set gardian.networkPolicy.enabled=true --set openbaoKubernetesAuth.enabled=true"; do
+  # shellcheck disable=SC2086
+  if ! helm template ci deploy/charts/occitan $flags | python3 -I -c '
+import sys, re
+docs = [d for d in re.split(r"(?m)^---\s*$", sys.stdin.read()) if "kind:" in d]
+def field(d, rx):
+    m = re.search(rx, d, re.M); return m.group(1).strip() if m else None
+res = []
+for d in docs:
+    kind = field(d, r"^kind: (\S+)"); name = field(d, r"^metadata:\n(?:  [^\n]*\n)*?  name: ([^\n]+)")
+    w = field(d, r"^  annotations:\n    argocd\.argoproj\.io/sync-wave: \"(-?\d+)\"")
+    lb = bool(re.search(r"^  type: LoadBalancer", d, re.M)) and kind == "Service"
+    res.append((kind, name, None if w is None else int(w), lb))
+bad = []
+for kind, name, w, lb in res:
+    if w is None: bad.append(f"{kind}/{name} has no argocd.argoproj.io/sync-wave")
+def wave(kind, name_prefix):
+    ws = [w for k, n, w, _ in res if k == kind and n and n.startswith(name_prefix) and w is not None]
+    return ws[0] if ws else None
+pg  = max(w for k, n, w, _ in res if k == "StatefulSet" and w is not None)
+ob  = wave("Deployment", "openbao"); ga = wave("Deployment", "gardian"); fa = wave("Deployment", "farga")
+sy  = wave("Deployment", "synapse"); ch = wave("Deployment", "charradissa")
+ns  = [w for k, n, w, _ in res if k == "Namespace"]
+cfg = [w for k, n, w, _ in res if k in ("ConfigMap", "PersistentVolumeClaim", "ServiceAccount")]
+workloads = [w for k, n, w, _ in res if k in ("Deployment", "StatefulSet", "CronJob") and w is not None]
+def lt(a, b, label):
+    if a is None or b is None or not a < b: bad.append(f"order violated: {label} ({a} !< {b})")
+lt(max(ns), min(cfg), "namespaces < config/PVC/ServiceAccount")
+lt(max(cfg), min(pg, ob), "config/PVC/ServiceAccount < postgres/openbao")
+lt(max(pg, ob), min(ga, fa), "postgres/openbao < gardian/farga")
+lt(max(ga, fa), sy, "gardian/farga < synapse")
+lt(sy, ch, "synapse < charradissa")
+for kind, name, w, lb in res:
+    if lb and not (w is not None and w > max(workloads)): bad.append(f"LoadBalancer Service {name} (wave {w}) must be in a wave after every workload: a kind LoadBalancer stays Progressing and would block later waves")
+print("\n".join(bad)); sys.exit(1 if bad else 0)
+'; then echo "FAIL: sync-wave check failed (flags: ${flags:-default})" >&2; sw_fail=1; else echo "ok: sync-waves (${flags:+all optional pieces on}${flags:-default render})"; fi
+done
+[ "$sw_fail" -eq 0 ] || fail=1
+
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
 out=$(helm template ci deploy/charts/occitan --set fargaWriteToken.enabled=true 2>&1)

@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: tick-poller
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}

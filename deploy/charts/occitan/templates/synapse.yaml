@@ -2,6 +2,8 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: synapse-media
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
@@ -15,6 +17,8 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: synapse-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
@@ -133,6 +137,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: synapse
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
@@ -294,6 +300,8 @@ apiVersion: v1
 kind: Service
 metadata:
   name: synapse
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
   namespace: occitan-system
   labels:
     {{- include "occitan.labels" . | nindent 4 }}
