@@ -285,6 +285,30 @@ s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=htt
 step "ci-pin-images.sh: retry redoes all edits, an older build cannot overwrite a newer pin (local bare repo, offline)"
 if ! scripts/test-ci-pin-images.sh; then echo "FAIL: ci-pin-images test" >&2; fail=1; fi
 
+step "every workflow and action manifest under .github parses as YAML (a plain scalar with ': ' broke pin-image's first real run)"
+yml_fail=0
+yd="$(mktemp -d)"; mkdir -p "$yd/chart/templates" "$yd/chart/files"
+printf 'apiVersion: v2\nname: yamlcheck\nversion: 0.0.0\n' > "$yd/chart/Chart.yaml"
+cat > "$yd/chart/templates/check.yaml" <<'TPL'
+{{- range $path, $_ := .Files.Glob "files/*" }}
+{{- $r := fromYaml ($.Files.Get $path) }}
+{{- if hasKey $r "Error" }}{{ fail (printf "%s: %s" $path $r.Error) }}{{ end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: yamlcheck
+TPL
+yn=0
+while IFS= read -r f; do
+  cp "$f" "$yd/chart/files/$(printf '%s' "$f" | tr '/' '_')"; yn=$((yn+1))
+done < <(git ls-files '.github/*.yml' '.github/*.yaml')
+if [ "$yn" -eq 0 ]; then echo "FAIL: found no YAML under .github to check" >&2; yml_fail=1
+elif out="$(helm template yamlcheck "$yd/chart" 2>&1)"; then echo "ok: all $yn YAML files under .github parse"
+else echo "FAIL: a YAML file under .github does not parse: $(printf '%s' "$out" | head -3)" >&2; yml_fail=1; fi
+rm -rf "$yd"
+[ "$yml_fail" -eq 0 ] || fail=1
+
 step "pin-image composite action: ordered, race-safe pin (Caissa#163)"
 if ! scripts/test-pin-image-action.sh; then echo "FAIL: pin-image action test" >&2; fail=1; fi
 

@@ -17,7 +17,8 @@ inputs:
     description: values file relative to the Caissa checkout, e.g. deploy/charts/occitan/values.yaml
     required: true
   commit-scope:
-    description: conventional-commit scope, e.g. farga (commit "chore(farga): deploy sha-<7>")
+    description: >-
+      conventional-commit scope, for example farga, which gives the commit message "chore(farga): deploy sha-<7>"
     required: true
   value-template:
     description: value to write; %s is the 7-character sha

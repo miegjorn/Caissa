@@ -55,3 +55,10 @@ retry recovers, but the order is then arrival order).
 
 ## Tests
 `scripts/test-pin-image-action.sh` (run by `scripts/helm-check.sh`) uses a bare repository and a stub `gh`.
+
+## History
+The first real run (Gardian, `update-caissa`) failed to load the manifest: a plain `description:` scalar contained `: ` and was a
+YAML syntax error ("Mapping values are not allowed in this context", line 20). The failure was closed (no pin was written). Caissa's
+test drove `pin.sh` directly and never loaded `action.yml`, so nothing caught it. `scripts/helm-check.sh` now parses every YAML file
+under `.github/` (workflows and action manifests) with Helm's YAML parser, so a syntax error fails the Helm check. That check proves
+the manifest parses, not that GitHub accepts every expression in it: the first adopter run is still the real test.
