@@ -48,7 +48,8 @@ done
 for v in "MOUNT=$MOUNT" "ORG=$ORG" "PERIOD=$PERIOD" "OB_NS=$OB_NS"; do
   [[ "${v#*=}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid ${v%%=*} value (allowed: A-Za-z0-9._-)" >&2; exit 1; }
 done
-for c in $COMPONENTS; do [[ "$c" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid component name in --components (allowed: A-Za-z0-9._-)" >&2; exit 1; }; done
+# lowercase names only, no trailing dash: OpenBao lowercases policy names, so a mixed-case name would make `revoke_previous` miss its policy
+for c in $COMPONENTS; do [[ "$c" =~ ^[a-z]([a-z0-9-]*[a-z0-9])?$ ]] || { echo "error: invalid component name in --components (allowed: lowercase letters, digits and -, starting with a letter, not ending with -)" >&2; exit 1; }; done
 [[ -z "$ONLY" || "$ONLY" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid --only value" >&2; exit 1; }
 
 GITHUB_APP="github-app-id github-app-installation-id github-app-private-key"
@@ -78,7 +79,9 @@ BASE_GROUPS="guilhem agents jobs minter"; COMPONENT_GROUPS=""; for c in $COMPONE
 # every group is compared against the others' paths for the sibling-denial checks; only the base groups (plus the per-component ones
 # with --per-component, or one named by --only) are created by default
 ALL_GROUPS="$BASE_GROUPS$COMPONENT_GROUPS"; GROUPS_TO_DO="$BASE_GROUPS"
-[[ "$PER_COMPONENT" -eq 1 ]] && GROUPS_TO_DO="$BASE_GROUPS$COMPONENT_GROUPS"
+# --per-component creates the per-agent tokens and does NOT re-mint the shared `agents` token (the one that can read all eight Matrix
+# passwords): it must stay retirable. The other base groups (guilhem, jobs, minter) are still refreshed.
+[[ "$PER_COMPONENT" -eq 1 ]] && GROUPS_TO_DO="guilhem jobs minter$COMPONENT_GROUPS"
 [[ -n "$ONLY" ]] && GROUPS_TO_DO="$ONLY"
 for g in $GROUPS_TO_DO; do group_paths "$g" >/dev/null || exit 1; done
 
@@ -183,7 +186,7 @@ for g in $GROUPS_TO_DO; do
 
   # The init containers run `bao kv get -field=value <path>`: prove the scoped token works with that exact command. Output is
   # discarded (never printed); a permission error fails, a missing (unseeded) secret is only inconclusive.
-  probe="$(group_paths "$g" | head -1)"
+  probe="$(group_paths "$g" | head -1)"; case "$g" in agent-*) probe="matrix/${g#agent-}-password" ;; esac   # an agent probes ITS OWN Matrix path
   err="$(printf '%s\n' "$NEW_TOKEN" | bao_as "bao kv get -field=value $MOUNT/$ORG/$probe >/dev/null 2>/tmp/kvget.err; rc=\$?; cat /tmp/kvget.err | tr -d '\\n' | cut -c1-200; rm -f /tmp/kvget.err; exit \$rc")" && kvrc=0 || kvrc=$?
   if [[ "$kvrc" -eq 0 ]]; then echo "   ok: 'bao kv get -field=value $MOUNT/$ORG/$probe' works with the scoped token (output discarded)"
   elif grep -qiE 'permission denied|403' <<<"$err"; then abort_g "[$g] 'bao kv get' is denied for a path the policy should allow: $err"

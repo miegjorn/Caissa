@@ -124,6 +124,20 @@ hasc() { grep -qxF "path \"secret/data/occitan/$2\" {" "$T/pol/consumer-agent-$1
 { hasc nervi matrix/nervi-password && ! hasc nervi matrix/farga-password && ! hasc nervi matrix/guilhem-password && ! hasc nervi synapse-admin-token && hasc nervi gitlab; } \
   && ok "agent-nervi may read its own Matrix password and gitlab/github-app only (not another component's, not Guilhem's)" || bad "agent-nervi paths"
 grep -qx "openbao-token-agent-nervi agents" "$T/applied.txt" && grep -qx "openbao-token-agent-farga agents" "$T/applied.txt" && ok "per-component Secrets are applied in the agents namespace" || bad "per-component secrets: $(tr '\n' ';' < "$T/applied.txt")"
+[ ! -e "$T/pol/consumer-agents-read" ] && ok "--per-component does not re-mint the shared 'agents' token" || bad "--per-component re-created the shared agents token"
+[ -e "$T/pol/consumer-guilhem-read" ] && [ -e "$T/pol/consumer-jobs-read" ] && ok "--per-component still refreshes guilhem and jobs" || bad "--per-component dropped guilhem/jobs"
+# the sibling denial must really run for agent groups: the bao log shows capability checks of agent-nervi's accessor on other components' paths
+nervi_acc="$(grep -o 'ACC-[0-9]*' "$T/secret.accessor.openbao-token-agent-nervi")"
+for other in farga gardian guilhem; do
+  grep -q "token capabilities -accessor $nervi_acc secret/data/occitan/matrix/$other-password" "$T/bao.log" && ok "agent-nervi was checked (as root) against $other's password path" || bad "no sibling denial check for $other"
+done
+grep -q "token capabilities -accessor $nervi_acc secret/data/occitan/synapse-admin-token" "$T/bao.log" && ok "agent-nervi was checked against the Synapse admin token" || bad "no synapse-admin-token denial check"
+# a tampered accessor for a per-component Secret is handled like the others
+reset; scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >/dev/null 2>&1
+printf '%s' "ACC-1; touch $T/PWNED2" > "$T/secret.accessor.openbao-token-agent-nervi"
+scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >"$T/out" 2>&1 || true
+{ [ ! -e "$T/PWNED2" ] && grep -q 'malformed' "$T/out"; } && ok "a tampered per-component accessor is not executed" || bad "per-component tamper"
+for bad_c in "Nervi" "nervi-" "1nervi" "a.b"; do scripts/setup-openbao-consumer-tokens.sh --dry-run --components "$bad_c" >/dev/null 2>&1 && bad "component name accepted: $bad_c" || ok "component name refused: $bad_c"; done
 reset; scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1; ls "$T"/pol/consumer-agent-* >/dev/null 2>&1 && bad "per-component groups created without the flag" || ok "per-component groups are opt-in (not created by default)"
 reset; scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >"$T/out" 2>&1 && [ -e "$T/pol/consumer-agent-nervi-read" ] && [ ! -e "$T/pol/consumer-agent-farga-read" ] && ok "--only agent-nervi creates just that token" || bad "--only agent-nervi"
 scripts/setup-openbao-consumer-tokens.sh --only agent-bogus >/dev/null 2>&1 && bad "an unknown component group was accepted" || ok "--only agent-<unknown> is refused"

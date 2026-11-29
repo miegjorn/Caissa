@@ -161,6 +161,16 @@ done
 check_chart deploy/charts/occitan --set openbaoKubernetesAuth.enabled=true
 [ "$ka_fail" -eq 0 ] || fail=1
 
+step "Caissa ships no competing ArgoCD root or project (Occitan is the single root; Caissa#129)"
+if grep -rlE '^kind: (AppProject)|name: occitan-root' deploy/argocd 2>/dev/null | grep -q .; then echo "FAIL: deploy/argocd defines an AppProject or occitan-root; Occitan owns those" >&2; fail=1
+else
+  # Occitan owns these: corrier fondament guilhem minio nervi occitan via deploy/apps/, and dispatcher + component-agents as manual-apply
+  # manifests in Occitan/deploy/apps-manual/ (applied by hand with kubectl apply -f)
+  owned="occitan guilhem minio fondament nervi corrier dispatcher component-agents"; bad_app=0
+  for f in deploy/argocd/apps/*.yaml; do [ -e "$f" ] || continue; n="$(awk '/^kind: Application/{k=1} k&&/^  name:/{print $2; exit}' "$f")"; for o in $owned; do [ "$n" = "$o" ] && { echo "FAIL: $f defines Application $n, which Occitan's root owns" >&2; bad_app=1; fail=1; }; done; done
+  [ "$bad_app" -eq 0 ] && echo "ok: no AppProject, no occitan-root, no Application owned by Occitan's root under deploy/argocd"
+fi
+
 step "anthropic.credentialType (Caissa#124): default unchanged, oauth makes the OAuth key required and the API key optional"
 ac_fail=0
 # optional flag of each credential env var, read within that variable's own block ("none" when the line is absent)
@@ -185,7 +195,23 @@ case "$pc" in *"openbao-token-agent-nervi "*"openbao-token-agent-gardian "*|*"op
 case "$pc" in *"openbao "*|*"openbao-token-agents "*) echo "FAIL: per-component mode (with the jobs token set) still references the root or the shared agents Secret: [$pc]" >&2; pc_fail=1 ;; *) echo "ok: per-component mode references no shared token" ;; esac
 rc_n="$(helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set 'openbaoTokens.renew.components={nervi,farga}' | grep -c '^  name: openbao-token-renew-agent-')"
 [ "$rc_n" -eq 2 ] && echo "ok: a renewal CronJob per listed component" || { echo "FAIL: expected 2 per-component renewal CronJobs, found $rc_n" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/component-agents --set openbaoTokenPerComponent=true 2>&1 || true)"
+grep -q 'needs openbaoJobsTokenSecret' <<<"$out" && echo "ok: per-component mode with the default (root) jobs token fails the render" || { echo "FAIL: per-component + root jobs token renders" >&2; pc_fail=1; }
+out="$(helm template ci deploy/charts/occitan --set 'openbaoTokens.renew.components={nervi}' 2>&1 || true)"
+grep -q 'nothing would renew' <<<"$out" && echo "ok: renew.components without openbaoTokens.enabled fails the render" || { echo "FAIL: renew.components with the flag off renders" >&2; pc_fail=1; }
+helm template ci deploy/charts/occitan --set openbaoTokens.enabled=true --set 'openbaoTokens.renew.components={nervi,nervi}' | grep -c '^  name: openbao-token-renew-agent-' | grep -qx 1 && echo "ok: duplicate components render one CronJob" || { echo "FAIL: duplicate components not deduped" >&2; pc_fail=1; }
 [ "$pc_fail" -eq 0 ] || fail=1
+
+step "element.homeserverBaseUrl: defaults to synapse.publicBaseurl, override changes only Element's base_url (Caissa#139)"
+el_fail=0
+bu() { grep -m1 '"base_url"' | sed -E 's/.*"base_url": *"([^"]*)".*/\1/'; }
+d="$(helm template ci deploy/charts/occitan | bu)"
+[ "$d" = "http://occitane.guilhem:8008" ] && echo "ok: default base_url is synapse.publicBaseurl ($d)" || { echo "FAIL: default element base_url is '$d'" >&2; el_fail=1; }
+o="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | bu)"
+[ "$o" = "http://localhost:8008" ] && echo "ok: element.homeserverBaseUrl overrides base_url" || { echo "FAIL: override base_url is '$o'" >&2; el_fail=1; }
+s2="$(helm template ci deploy/charts/occitan --set element.homeserverBaseUrl=http://localhost:8008 | grep -c 'public_baseurl: "http://occitane.guilhem:8008"\|public_baseurl: http://occitane.guilhem:8008')"
+[ "$s2" -ge 1 ] && echo "ok: Synapse's public_baseurl is untouched by the override" || { echo "FAIL: Synapse public_baseurl changed or not found" >&2; el_fail=1; }
+[ "$el_fail" -eq 0 ] || fail=1
 
 step "minter guard: enabling the minter without gardian.adminSecrets must fail to render"
 set +e
