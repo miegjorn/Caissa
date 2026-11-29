@@ -101,7 +101,7 @@ spec:
                 - name: BAO_TOKEN
                   valueFrom:
                     secretKeyRef:
-                      name: openbao
+                      name: {{ ternary "openbao-token-minter" "openbao" .Values.openbaoTokens.enabled }}
                       key: token
               volumeMounts:
                 - name: admin
