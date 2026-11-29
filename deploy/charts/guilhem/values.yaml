@@ -1,7 +1,7 @@
 # Guilhem agent chart values.
 # Image is built by: caissa build guilhem
 
-image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-abbd15a
+image: ghcr.io/miegjorn/caissa-sandbox:guilhem-sha-098b31c-abbd15a
 generation: guilhem
 # OpenBao image for the `fetch-tokens` initContainers (it provides the `bao` CLI). Pinned: `latest` is not
 # reproducible and the server image fails to start on it ("unknown storage type file"). Keep in step with
@@ -20,7 +20,7 @@ openbaoTokenSecret: openbao
 # (required); `api-key` may be absent. Every `claude` child drops ANTHROPIC_API_KEY when the OAuth token is present.
 anthropic:
   credentialType: api-key
-caissaImage: ghcr.io/miegjorn/caissa:sha-9202462
+caissaImage: ghcr.io/miegjorn/caissa:sha-098b31c
 imagePullSecrets:
   - name: ghcr-creds
 # caissa listen is implemented — Guilhem is alive (event listener, ~0 idle cost).
