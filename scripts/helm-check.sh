@@ -144,7 +144,9 @@ check_chart deploy/charts/occitan --set openbaoKubernetesAuth.enabled=true
 step "Caissa ships no competing ArgoCD root or project (Occitan is the single root; Caissa#129)"
 if grep -rlE '^kind: (AppProject)|name: occitan-root' deploy/argocd 2>/dev/null | grep -q .; then echo "FAIL: deploy/argocd defines an AppProject or occitan-root; Occitan owns those" >&2; fail=1
 else
-  owned="occitan guilhem minio fondament nervi corrier"; bad_app=0
+  # Occitan owns these: corrier fondament guilhem minio nervi occitan via deploy/apps/, and dispatcher + component-agents as manual-apply
+  # manifests in Occitan/deploy/apps-manual/ (applied by hand with kubectl apply -f)
+  owned="occitan guilhem minio fondament nervi corrier dispatcher component-agents"; bad_app=0
   for f in deploy/argocd/apps/*.yaml; do [ -e "$f" ] || continue; n="$(awk '/^kind: Application/{k=1} k&&/^  name:/{print $2; exit}' "$f")"; for o in $owned; do [ "$n" = "$o" ] && { echo "FAIL: $f defines Application $n, which Occitan's root owns" >&2; bad_app=1; fail=1; }; done; done
   [ "$bad_app" -eq 0 ] && echo "ok: no AppProject, no occitan-root, no Application owned by Occitan's root under deploy/argocd"
 fi
