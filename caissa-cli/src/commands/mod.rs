@@ -9,6 +9,7 @@ pub mod push;
 pub mod report;
 pub mod sandbox;
 pub mod spawn;
+pub mod sre_tracker;
 pub mod sync;
 pub mod tick_poller;
 pub mod watch;

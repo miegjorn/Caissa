@@ -5,14 +5,15 @@ use super::*;
 /// loop most recently minted. This process's own inherited environment is fixed at
 /// its own startup and never reflects later rewrites of that file, so every call
 /// site that spawns `claude` must re-read here rather than relying on inherited env.
-pub(crate) async fn run_sre_alert(state: &ListenState, anomalies: &[String]) -> anyhow::Result<()> {
+/// `reminder` is `Some(highest repeat_count)` when the watchdog says these anomalies were ALREADY reported (Caissa#185): not a new outage, so no new dispatch.
+pub(crate) async fn run_sre_alert(state: &ListenState, anomalies: &[String], reminder: Option<u32>) -> anyhow::Result<()> {
     let mcp_config = serde_json::to_string(&serde_json::json!({
         "mcpServers": agent_mcp_servers(state)
     }))?;
     let mcp_path = std::env::temp_dir().join("guilhem-sre-alert-mcp.json");
     std::fs::write(&mcp_path, &mcp_config)?;
 
-    let prompt = build_sre_alert_prompt(&state.fondament_path, anomalies);
+    let prompt = build_sre_alert_prompt(&state.fondament_path, anomalies, reminder);
 
     let output = tokio::process::Command::new("claude")
         .prefer_oauth_over_api_key()
@@ -41,12 +42,15 @@ pub(crate) async fn run_sre_alert(state: &ListenState, anomalies: &[String]) -> 
     Ok(())
 }
 
-pub(crate) fn build_sre_alert_prompt(fondament_path: &str, anomalies: &[String]) -> String {
+pub(crate) fn build_sre_alert_prompt(fondament_path: &str, anomalies: &[String], reminder: Option<u32>) -> String {
     let anomaly_list = anomalies
         .iter()
         .map(|a| format!("  - {}", a))
         .collect::<Vec<_>>()
         .join("\n");
+    if let Some(n) = reminder {
+        return build_sre_reminder_prompt(fondament_path, &anomaly_list, n);
+    }
 
     format!(r###"You are Guilhem de Tudela, org agent. The SRE watchdog has detected health
 anomalies, delivered directly to you (no fetch needed):
@@ -70,7 +74,9 @@ For each anomaly identify the responsible component:
 
 ## STEP 2 — Dispatch
 
-For each affected component, publish a repair task to its Nervi dispatch subject:
+For each affected component, publish a repair task to its Nervi dispatch subject. CHECK THE RESULT of every nervi_publish call: if the
+tool is not available to you, is denied, or returns an error, that task was NOT dispatched, and you must say so (never describe a task as
+dispatched unless the call returned success):
 nervi_publish(subject="occitan.dispatch.<component>", payload=JSON.stringify({{
   "type": "sre-repair",
   "anomaly": "<specific error description>",
@@ -84,10 +90,49 @@ nervi_publish(subject="occitan.dispatch.<component>", payload=JSON.stringify({{
 
 Write a summary signal to Farga:
 - source: "guilhem-sre-dispatch"
-- content: "Dispatched SRE alerts to: <list>. Anomalies: <brief summary>. Timestamp: <now>"
+- content: "Published repair tasks to: <components whose nervi_publish returned success>. NOT published: <components whose publish failed or was not possible, with the reason>. Anomalies: <brief summary>. Timestamp: <now>"
+Write only what actually happened; if nothing could be published, the content says that and nothing is described as dispatched.
 "###,
         anomalies = anomaly_list,
         constraint = guilhem_dispatch_constraint(fondament_path),
+    )
+}
+
+/// The prompt for a REMINDER: the watchdog is repeating an anomaly it already reported (and that was already acted on). Not a new outage.
+fn build_sre_reminder_prompt(fondament_path: &str, anomaly_list: &str, repeat: u32) -> String {
+    let escalate = repeat >= crate::commands::sre_tracker::ESCALATE_AFTER_REMINDERS;
+    let action = if escalate {
+        format!(
+            r###"This is reminder number {repeat} or more (escalation threshold: {n}). The earlier repair dispatch has not resolved it. Escalate ONCE:
+write a Farga signal with source "guilhem-sre-escalate" and content "Standing outage, still failing after {repeat} reminder(s): <anomalies>.
+First seen: <first_seen from the list>. A human needs to look." Do NOT publish a repair task again."###,
+            n = crate::commands::sre_tracker::ESCALATE_AFTER_REMINDERS
+        )
+    } else {
+        r###"Do NOT publish any repair task and do NOT write a dispatch signal: the repair was already dispatched when this was first reported.
+Reminder {repeat} is below the escalation threshold ({n}); simply stay quiet (you may write one short Farga signal with source
+"guilhem-sre-reminder" saying you saw it)."###
+            .replace("{repeat}", &repeat.to_string())
+            .replace("{n}", &crate::commands::sre_tracker::ESCALATE_AFTER_REMINDERS.to_string())
+    };
+    format!(r###"You are Guilhem de Tudela, org agent. The SRE watchdog is REMINDING you of anomalies it already reported earlier. This is NOT a new outage:
+
+{anomalies}
+
+{constraint}
+
+---
+
+## What to do
+
+{action}
+
+Describe it to the user, if asked, as a known, ongoing problem (use the first-seen time above), never as a new or newly dispatched one. If a
+recovery signal from source "sre-watchdog" exists in Farga for the same component, the problem has cleared: say so instead.
+"###,
+        anomalies = anomaly_list,
+        constraint = guilhem_dispatch_constraint(fondament_path),
+        action = action,
     )
 }
 
@@ -1020,5 +1065,42 @@ mod meditate_prompt_tests {
     fn build_meditate_prompt_rearms_its_own_schedule_key() {
         let prompt = build_meditate_prompt("nervi", "occitan");
         assert!(prompt.contains("/kv/schedule/nervi__meditate"));
+    }
+}
+
+#[cfg(test)]
+mod sre_alert_prompt_tests {
+    use super::*;
+
+    fn an() -> Vec<String> {
+        vec!["dispatcher /health unreachable: x".to_string()]
+    }
+
+    #[test]
+    fn a_new_alert_prompt_keeps_the_dispatch_steps_but_demands_honest_results() {
+        let p = build_sre_alert_prompt("/nonexistent", &an(), None);
+        assert!(p.contains("STEP 2 — Dispatch") && p.contains("occitan.dispatch.<component>"));
+        assert!(p.contains("CHECK THE RESULT"), "the result of every nervi_publish must be checked");
+        assert!(p.contains("NOT dispatched") || p.contains("NOT published"), "a failed publish must be reported as such");
+        assert!(!p.contains("Dispatched SRE alerts to:"), "the old unconditional 'Dispatched ...' claim is gone");
+    }
+
+    #[test]
+    fn a_reminder_prompt_is_not_a_new_outage_and_never_dispatches() {
+        let p = build_sre_alert_prompt("/nonexistent", &an(), Some(1));
+        assert!(p.contains("NOT a new outage") && p.contains("REMINDING"));
+        assert!(p.contains("Do NOT publish any repair task"));
+        assert!(!p.contains("STEP 2 — Dispatch"), "a reminder has no dispatch step");
+        assert!(!p.contains("guilhem-sre-escalate"), "below the threshold it does not escalate");
+    }
+
+    #[test]
+    fn a_reminder_at_the_threshold_escalates_once_and_still_never_dispatches() {
+        let n = crate::commands::sre_tracker::ESCALATE_AFTER_REMINDERS;
+        let p = build_sre_alert_prompt("/nonexistent", &an(), Some(n));
+        assert!(p.contains("guilhem-sre-escalate") && p.contains("Escalate ONCE"));
+        assert!(p.contains("Do NOT publish a repair task again"));
+        let below = build_sre_alert_prompt("/nonexistent", &an(), Some(n - 1));
+        assert!(!below.contains("guilhem-sre-escalate"), "one below the threshold stays quiet");
     }
 }

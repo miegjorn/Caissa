@@ -301,15 +301,26 @@ async fn run_sre_alert_stream(state: Arc<ListenState>, nervi: nervi_core::NerviC
         match result {
             Ok(raw) => {
                 let parsed: Result<PerceivedMessage, _> = serde_json::from_str(&raw.payload);
+                // `kind` (alert | reminder | recovery) is an additive field PerceivedMessage does not carry (Caissa#185): read it from the raw JSON.
+                let action = crate::commands::sre_tracker::classify_alert(&raw.payload);
                 match parsed {
-                    Ok(PerceivedMessage::SreAlert { anomalies }) => {
-                        let state = Arc::clone(&state);
-                        tokio::spawn(async move {
-                            if let Err(e) = crate::commands::listen::run_sre_alert(&state, &anomalies).await {
-                                tracing::error!("sre_alert_stream: run failed: {}", e);
-                            }
-                        });
-                    }
+                    Ok(PerceivedMessage::SreAlert { anomalies }) => match action {
+                        crate::commands::sre_tracker::AlertAction::Ignore => {
+                            tracing::info!("sre-alert stream: a recovery or an empty alert; nothing to dispatch");
+                        }
+                        crate::commands::sre_tracker::AlertAction::Dispatch | crate::commands::sre_tracker::AlertAction::Reminder { .. } => {
+                            let reminder = match action {
+                                crate::commands::sre_tracker::AlertAction::Reminder { max_repeat } => Some(max_repeat),
+                                _ => None,
+                            };
+                            let state = Arc::clone(&state);
+                            tokio::spawn(async move {
+                                if let Err(e) = crate::commands::listen::run_sre_alert(&state, &anomalies, reminder).await {
+                                    tracing::error!("sre_alert_stream: run failed: {}", e);
+                                }
+                            });
+                        }
+                    },
                     Ok(other) => tracing::warn!("sre-alert stream: unexpected message variant: {:?}", other),
                     Err(e) => tracing::warn!("sre-alert stream: delivery error (non-fatal): {}", e),
                 }

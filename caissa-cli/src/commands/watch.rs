@@ -10,6 +10,11 @@
 //! Guilhem's sre-alert trigger can read and dispatch without polling Farga.
 //! Exits only on fatal startup errors — probe failures are logged and signalled, not fatal.
 //!
+//! Reporting is DEDUPLICATED (Caissa#185, see `sre_tracker`): an anomaly is keyed by (component, check) and published once (`kind: "alert"`),
+//! then only as a backed-off `kind: "reminder"` (1 h doubling to 12 h), and once as `kind: "recovery"` when it clears. OPTIONAL components
+//! (`dispatcher`, plus `WATCHDOG_OPTIONAL`) are reported only after they have been seen healthy once. Nothing is reported during the watchdog's
+//! own startup grace (`WATCHDOG_STARTUP_GRACE_SECS`, default 120).
+//!
 //! All service URLs default to cluster-internal DNS and can be overridden via env vars:
 //!   FARGA_URL, NERVI_MCP_URL, GARDIAN_URL, CHARRADISSA_URL, GUILHEM_URL, DISPATCHER_URL
 //!   WATCHDOG_INTERVAL_SECS (default 300)
@@ -38,6 +43,9 @@
 //! absent this check is skipped (logged once at startup), not fatal.
 
 use caissa_core::config::load_config;
+use crate::commands::sre_tracker::{
+    alert_payload, in_startup_grace, parse_optional, startup_grace_from_env, AlertTracker, Observation, OptionalGate, Reported,
+};
 use crate::commands::sync::repo_to_component;
 use serde_json::json;
 use std::collections::HashMap;
@@ -133,6 +141,13 @@ pub async fn run() -> anyhow::Result<()> {
         ("dispatcher",  std::env::var("DISPATCHER_URL").unwrap_or_else(|_| "http://dispatcher.agents.svc.cluster.local:9090".into())),
     ];
 
+    // Components that may legitimately be absent (the dispatcher is applied by hand): reported only after they have been seen healthy once.
+    let optional = parse_optional(std::env::var("WATCHDOG_OPTIONAL").ok().as_deref());
+    let startup_grace = startup_grace_from_env(std::env::var("WATCHDOG_STARTUP_GRACE_SECS").ok().as_deref());
+    let started = Instant::now();
+    let mut gate = OptionalGate::default();
+    let mut tracker = AlertTracker::default();
+
     // Guilhem plus the 8 independent component-agent pods (deploy/charts/
     // component-agents/values.yaml: gardian, fondament, farga, amassada, cor,
     // caissa, charradissa, nervi) — every one of these runs the same `caissa
@@ -153,8 +168,8 @@ pub async fn run() -> anyhow::Result<()> {
     ];
 
     tracing::info!(
-        "sre-watchdog starting — interval {}s, health_timeout {}s, chronicle_max_age {}h, project {}",
-        interval_secs, health_timeout_secs, chronicle_max_age_hours, project
+        "sre-watchdog starting — interval {}s, health_timeout {}s, chronicle_max_age {}h, project {}, startup grace {}s, optional components {:?}",
+        interval_secs, health_timeout_secs, chronicle_max_age_hours, project, startup_grace.as_secs(), { let mut o: Vec<_> = optional.iter().cloned().collect(); o.sort(); o }
     );
     // chronicle_max_age_hours is reserved — check requires Farga to return signal timestamps,
     // which the current /signals/recent endpoint does not. Filed against Farga.
@@ -220,33 +235,37 @@ pub async fn run() -> anyhow::Result<()> {
     let mut last_dispatched_failure: HashMap<String, u64> = HashMap::new();
 
     loop {
-        let mut anomalies: Vec<String> = Vec::new();
+        // State anomalies, keyed by (component, check): deduplicated across cycles by the tracker.
+        let mut observations: Vec<Observation> = Vec::new();
+        // One-shot events (a build that just went red): already deduplicated by their own tracker, reported as they come.
+        let mut oneshots: Vec<String> = Vec::new();
 
         // Health endpoint checks
         for (name, base_url) in &services {
             let url = format!("{}/health", base_url);
             let in_grace = is_in_grace_window(&*grace_windows.lock().await, name);
-            match client.get(&url).send().await {
+            let failure: Option<String> = match client.get(&url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     tracing::debug!("{} /health OK", name);
+                    gate.observe_ok(name);
+                    None
                 }
-                Ok(resp) => {
-                    let msg = format!("{} /health returned {}", name, resp.status());
-                    tracing::warn!("{}", msg);
-                    if in_grace {
-                        tracing::debug!("{} anomaly suppressed (within restart grace window)", name);
-                    } else {
-                        anomalies.push(msg);
+                Ok(resp) => Some(format!("{} /health returned {}", name, resp.status())),
+                Err(e) => Some(format!("{} /health unreachable: {}", name, e)),
+            };
+            if let Some(msg) = failure {
+                // An optional component that has never answered is "not deployed", not "down": say so once, report nothing.
+                if optional.contains(*name) && !gate.may_report(name) {
+                    if gate.first_note(name) {
+                        tracing::info!("{} is optional and has never been seen healthy: treated as not deployed, not reported ({})", name, msg);
                     }
+                    continue;
                 }
-                Err(e) => {
-                    let msg = format!("{} /health unreachable: {}", name, e);
-                    tracing::warn!("{}", msg);
-                    if in_grace {
-                        tracing::debug!("{} anomaly suppressed (within restart grace window)", name);
-                    } else {
-                        anomalies.push(msg);
-                    }
+                tracing::warn!("{}", msg);
+                if in_grace {
+                    tracing::debug!("{} anomaly suppressed (within restart grace window)", name);
+                } else {
+                    observations.push(Observation { key: format!("{}/health", name), message: msg });
                 }
             }
         }
@@ -259,16 +278,16 @@ pub async fn run() -> anyhow::Result<()> {
                 if signals.is_empty() {
                     let msg = format!("farga has no signals for project '{}' — chronicle may never have run", project);
                     tracing::warn!("{}", msg);
-                    anomalies.push(msg);
+                    observations.push(Observation { key: "farga/signals".into(), message: msg });
                 } else {
                     tracing::debug!("farga signals OK ({} recent)", signals.len());
                 }
             }
             Ok(resp) => {
-                anomalies.push(format!("farga /signals/recent returned {}", resp.status()));
+                observations.push(Observation { key: "farga/signals".into(), message: format!("farga /signals/recent returned {}", resp.status()) });
             }
             Err(e) => {
-                anomalies.push(format!("farga /signals/recent unreachable: {}", e));
+                observations.push(Observation { key: "farga/signals".into(), message: format!("farga /signals/recent unreachable: {}", e) });
             }
         }
 
@@ -292,7 +311,7 @@ pub async fn run() -> anyhow::Result<()> {
                                             name, room.room_id, secs, ROOM_STATUS_STUCK_THRESHOLD_SECS
                                         );
                                         tracing::warn!("{}", msg);
-                                        anomalies.push(msg);
+                                        observations.push(Observation { key: format!("{}/room/{}", name, room.room_id), message: msg });
                                     }
                                 }
                             }
@@ -320,26 +339,50 @@ pub async fn run() -> anyhow::Result<()> {
                 &nervi_mcp_url,
                 &mut last_dispatched_failure,
             ).await;
-            anomalies.extend(build_anomalies);
+            oneshots.extend(build_anomalies);
         }
 
-        if !anomalies.is_empty() {
-            let content = format!(
-                "sre-watchdog detected {} anomaly(-ies):\n{}",
-                anomalies.len(),
-                anomalies.iter().map(|a| format!("  - {}", a)).collect::<Vec<_>>().join("\n")
-            );
-            tracing::warn!("posting bug-signal: {}", content);
-            if let Err(e) = post_bug_signal(&client, &farga_url, &project, &content).await {
-                tracing::error!("failed to post bug-signal to Farga: {}", e);
-            }
-            // Also publish to occitan.sre.alerts so Guilhem's sre-alert handler
-            // can read and dispatch via nervi_subscribe without needing to poll Farga.
-            if let Err(e) = publish_sre_alert(&client, &nervi_mcp_url, &project, &anomalies).await {
-                tracing::warn!("failed to publish to occitan.sre.alerts (Guilhem will fall back to Farga): {}", e);
+        if in_startup_grace(started, Instant::now(), startup_grace) {
+            // The watchdog restarts with its pod, so everything it probes looks briefly down: report nothing for the first cycle(s).
+            if !observations.is_empty() || !oneshots.is_empty() {
+                tracing::info!(
+                    "within the {}s startup grace: {} anomaly(-ies) not reported",
+                    startup_grace.as_secs(),
+                    observations.len() + oneshots.len()
+                );
             }
         } else {
-            tracing::info!("all clear");
+            let wall = chrono::Utc::now();
+            let update = tracker.update(Instant::now(), wall, &observations);
+
+            // New outages (plus one-shot events): the only messages that make Guilhem dispatch repair tasks.
+            let mut new_items = update.new.clone();
+            for (i, m) in oneshots.iter().enumerate() {
+                new_items.push(Reported { key: format!("build/{}", i), message: m.clone(), first_seen: wall, repeat_count: 0 });
+            }
+            if !new_items.is_empty() {
+                let delivered = deliver_alert(&client, &farga_url, &nervi_mcp_url, &project, "alert", &new_items).await;
+                if !delivered {
+                    // Neither Farga nor Nervi took it: forget the keys so the next cycle reports them as new again.
+                    tracker.forget(&update.new.iter().map(|r| r.key.clone()).collect::<Vec<_>>());
+                }
+            }
+            if !update.reminders.is_empty() {
+                let delivered = deliver_alert(&client, &farga_url, &nervi_mcp_url, &project, "reminder", &update.reminders).await;
+                if !delivered {
+                    tracker.reminder_due_again(Instant::now(), &update.reminders.iter().map(|r| r.key.clone()).collect::<Vec<_>>());
+                }
+            }
+            if !update.recovered.is_empty() {
+                deliver_alert(&client, &farga_url, &nervi_mcp_url, &project, "recovery", &update.recovered).await;
+            }
+            if new_items.is_empty() && update.reminders.is_empty() && update.recovered.is_empty() {
+                if tracker.active_len() == 0 {
+                    tracing::info!("all clear");
+                } else {
+                    tracing::info!("{} known anomaly(-ies) unchanged: nothing new to report", tracker.active_len());
+                }
+            }
         }
 
         tokio::time::sleep(std::time::Duration::from_secs(interval_secs)).await;
@@ -430,7 +473,8 @@ async fn publish_sre_alert(
     client: &reqwest::Client,
     nervi_mcp_url: &str,
     project: &str,
-    anomalies: &[String],
+    kind: &str,
+    items: &[Reported],
 ) -> anyhow::Result<()> {
     // "type": "sre-alert" is not decorative -- it's the serde(tag = "type")
     // discriminant corrier_core::PerceivedMessage::SreAlert requires to
@@ -438,17 +482,9 @@ async fn publish_sre_alert(
     // NATS and gets acked (transport works) but chat_loop.rs::run_sre_alert_stream
     // can never parse it into a PerceivedMessage, so run_sre_alert never runs --
     // confirmed live via "missing field `type`" in Guilhem's logs. The extra
-    // project/source/anomaly_count/timestamp fields are kept for diagnostic
-    // value on the wire; PerceivedMessage has no deny_unknown_fields, so serde
-    // ignores them harmlessly during deserialization.
-    let alert_payload = json!({
-        "type": "sre-alert",
-        "project": project,
-        "source": "sre-watchdog",
-        "anomaly_count": anomalies.len(),
-        "anomalies": anomalies,
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-    });
+    // fields (kind, details, recovered, ...) are ADDITIVE: PerceivedMessage has no
+    // deny_unknown_fields, so serde ignores them (tested in sre_tracker).
+    let alert_payload = alert_payload(kind, project, chrono::Utc::now(), items);
 
     let mcp_body = json!({
         "jsonrpc": "2.0",
@@ -487,8 +523,58 @@ async fn publish_sre_alert(
         anyhow::bail!("nervi MCP rejected occitan.sre.alerts publish: {}", e);
     }
 
-    tracing::info!("published {} anomaly(-ies) to occitan.sre.alerts", anomalies.len());
+    tracing::info!("published {} {} item(s) to occitan.sre.alerts", items.len(), kind);
     Ok(())
+}
+
+/// Post the Farga signal (the fallback Guilhem also reads) and publish to `occitan.sre.alerts`. True if EITHER took it.
+async fn deliver_alert(
+    client: &reqwest::Client,
+    farga_url: &str,
+    nervi_mcp_url: &str,
+    project: &str,
+    kind: &str,
+    items: &[Reported],
+) -> bool {
+    let content = alert_signal_content(kind, items);
+    tracing::warn!("posting {} signal: {}", kind, content);
+    let farga_ok = match post_bug_signal(client, farga_url, project, &content).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!("failed to post {} signal to Farga: {}", kind, e);
+            false
+        }
+    };
+    let nervi_ok = match publish_sre_alert(client, nervi_mcp_url, project, kind, items).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("failed to publish {} to occitan.sre.alerts (Guilhem will fall back to Farga): {}", kind, e);
+            false
+        }
+    };
+    farga_ok || nervi_ok
+}
+
+/// The human-readable Farga signal for an alert, a reminder or a recovery.
+fn alert_signal_content(kind: &str, items: &[Reported]) -> String {
+    let lines = |f: &dyn Fn(&Reported) -> String| items.iter().map(|r| format!("  - {}", f(r))).collect::<Vec<_>>().join("\n");
+    match kind {
+        "recovery" => format!(
+            "sre-watchdog recovery: {} anomaly(-ies) cleared:\n{}",
+            items.len(),
+            lines(&|r| format!("{} is healthy again (was failing since {}, {} reminder(s) sent)", r.key, r.first_seen.to_rfc3339(), r.repeat_count))
+        ),
+        "reminder" => format!(
+            "sre-watchdog reminder: {} anomaly(-ies) STILL failing (already reported; not a new outage):\n{}",
+            items.len(),
+            lines(&|r| format!("{} (first seen {}, reminder #{})", r.message, r.first_seen.to_rfc3339(), r.repeat_count))
+        ),
+        _ => format!(
+            "sre-watchdog detected {} anomaly(-ies):\n{}",
+            items.len(),
+            lines(&|r| r.message.clone())
+        ),
+    }
 }
 
 /// Classify a raw Nervi MCP `tools/call` HTTP response body as success or
@@ -806,5 +892,36 @@ mod room_status_contract_tests {
             .map(|r| r.room_id.as_str())
             .collect();
         assert_eq!(stuck, vec!["!stuck:x"]);
+    }
+}
+
+#[cfg(test)]
+mod alert_signal_content_tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    fn item(n: u32) -> Reported {
+        Reported { key: "dispatcher/health".into(), message: "dispatcher /health unreachable: x".into(), first_seen: Utc.timestamp_opt(1_700_000_000, 0).unwrap(), repeat_count: n }
+    }
+
+    #[test]
+    fn a_new_alert_keeps_the_original_signal_wording() {
+        let c = alert_signal_content("alert", &[item(0)]);
+        assert!(c.starts_with("sre-watchdog detected 1 anomaly(-ies):"));
+        assert!(c.contains("  - dispatcher /health unreachable: x"));
+    }
+
+    #[test]
+    fn a_reminder_says_it_is_not_a_new_outage_and_when_it_started() {
+        let c = alert_signal_content("reminder", &[item(2)]);
+        assert!(c.contains("STILL failing") && c.contains("not a new outage"));
+        assert!(c.contains("first seen 2023-11-14") && c.contains("reminder #2"));
+    }
+
+    #[test]
+    fn a_recovery_names_the_cleared_key_and_how_long_it_failed() {
+        let c = alert_signal_content("recovery", &[item(3)]);
+        assert!(c.contains("recovery") && c.contains("dispatcher/health is healthy again") && c.contains("3 reminder(s)"));
+        assert!(!c.contains("detected"));
     }
 }
