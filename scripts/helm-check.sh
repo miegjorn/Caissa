@@ -501,6 +501,18 @@ helm template ci deploy/charts/occitan --set farga.sweep.enabled=true --set farg
 helm template ci deploy/charts/occitan --set farga.sweep.prMode=open --set farga.sweep.dailyTokenBudget=0 >/dev/null 2>&1 && echo "ok: invalid sweep values are not evaluated while the flag is off" || { echo "FAIL: invalid sweep values break the default (flag off) render" >&2; sw_fail=1; }
 [ "$sw_fail" -eq 0 ] || fail=1
 
+step "known-bad OpenBao CLI forms must not come back (found only on the real cluster, Caissa#183)"
+bb_fail=0
+# OpenBao 2.3.1: `bao token capabilities` has no -accessor flag, and `bao token lookup` has no -field flag. scripts/test-realbao.sh proves it against a real OpenBao.
+for f in scripts/*.sh; do
+  case "$f" in scripts/test-*|scripts/helm-check.sh) continue ;; esac
+  hits="$(grep -nE 'bao token capabilities -accessor|bao token lookup[^|]*-field' "$f" | grep -vE '^[0-9]+: *#' || true)"
+  [ -z "$hits" ] || { echo "FAIL: $f uses an OpenBao CLI form that does not exist in 2.3.1:" >&2; echo "$hits" >&2; bb_fail=1; }
+done
+[ "$bb_fail" -eq 0 ] && echo "ok: no script uses 'bao token capabilities -accessor' or 'bao token lookup -field'"
+bash -n scripts/test-realbao.sh && [ -x scripts/test-realbao.sh ] && echo "ok: scripts/test-realbao.sh (the real-OpenBao harness, run by hand, not in CI) is present and parses" || { echo "FAIL: scripts/test-realbao.sh is missing, not executable or has a syntax error" >&2; bb_fail=1; }
+[ "$bb_fail" -eq 0 ] || fail=1
+
 step "no early-exit pipe consumers under pipefail in the scripts that touch the cluster (Caissa#169)"
 ep_fail=0
 # Mechanism, deterministic: a producer that writes more than the pipe buffer, and `| head -1` under pipefail, exits 141 (SIGPIPE); first_line does not.
