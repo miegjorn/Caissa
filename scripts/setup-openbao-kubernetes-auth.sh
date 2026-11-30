@@ -25,6 +25,9 @@
 #   --dry-run  print the plan and the policy; touch nothing
 # Runbook: docs/runbooks/openbao-kubernetes-auth.md
 set -euo pipefail
+# First line of stdin, reading ALL of it. `... | head -1` under `set -o pipefail` can make the PRODUCER die of SIGPIPE (exit 141) when it writes after
+# `head` has exited; the substitution then fails and `set -e` aborts the script silently (Caissa#169). This never closes the pipe early.
+first_line() { local s; s="$(cat)"; printf '%s' "${s%%$'\n'*}"; }
 
 OB_NS=occitan-system; MOUNT=secret; ORG=occitan; TTL=15m; DRY=0
 POL_DIR="$(cd "$(dirname "$0")/.." && pwd)/deploy/openbao/policies"
@@ -67,7 +70,7 @@ if [[ "$DRY" -eq 1 ]]; then
   exit 0
 fi
 
-OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)"
+OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | first_line)"
 [[ -n "$OBPOD" ]] || { echo "error: no openbao pod found in namespace $OB_NS" >&2; exit 1; }
 read -r POD_SA POD_PHASE POD_DEL <<<"$(kubectl get "$OBPOD" -n "$OB_NS" -o jsonpath='{.spec.serviceAccountName} {.status.phase} {.metadata.deletionTimestamp}')"
 [[ "${POD_PHASE:-}" == "Running" && -z "${POD_DEL:-}" ]] || { echo "error: the OpenBao pod is not Running (phase '${POD_PHASE:-unknown}') or is terminating; wait for the restart to finish and re-run" >&2; exit 1; }

@@ -26,6 +26,9 @@
 #   --dry-run  print the plan and the generated policies; touch nothing
 # Runbook: docs/runbooks/openbao-consumer-tokens.md
 set -euo pipefail
+# First line of stdin, reading ALL of it. `... | head -1` under `set -o pipefail` can make the PRODUCER die of SIGPIPE (exit 141) when it writes after
+# `head` has exited; the substitution then fails and `set -e` aborts the script silently (Caissa#169). This never closes the pipe early.
+first_line() { local s; s="$(cat)"; printf '%s' "${s%%$'\n'*}"; }
 
 MOUNT=secret; ORG=occitan; PERIOD=768h; OB_NS=occitan-system; ONLY=""; DRY=0; PER_COMPONENT=0
 COMPONENTS="gardian fondament farga amassada cor caissa charradissa nervi"
@@ -95,7 +98,7 @@ if [[ "$DRY" -eq 1 ]]; then
   exit 0
 fi
 
-OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)"
+OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | first_line)"
 [[ -n "$OBPOD" ]] || { echo "error: no openbao pod found in namespace $OB_NS" >&2; exit 1; }
 ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}' | base64 -d)"
 [[ -n "$ROOT_TOKEN" ]] || { echo "error: could not read the root token from secret/$OB_NS/openbao" >&2; exit 1; }
@@ -125,7 +128,7 @@ revoke_previous() { # <accessor> <group> -> 0 revoked, 1 failed/skipped (message
     if grep -qiE 'invalid accessor|accessor not found|no such accessor' <<<"$out"; then
       echo "   note: the previous token is already gone (OpenBao does not know that accessor); nothing to revoke" >&2
     else
-      echo "   warning: could not look up the previous token (accessor $acc): $(printf "%s" "$out" | head -c 120); NOT revoking it, check by hand" >&2
+      echo "   warning: could not look up the previous token (accessor $acc): $(printf "%s" "$out" | cut -c1-120); NOT revoking it, check by hand" >&2
     fi
     return 1
   fi
@@ -162,8 +165,8 @@ for g in $GROUPS_TO_DO; do
   echo "   policy consumer-$g-read written"
   OLD_ACCESSOR="$(kubectl get secret "openbao-token-$g" -n "$ns" -o jsonpath='{.data.accessor}' 2>/dev/null | base64 -d 2>/dev/null || true)"
   NEW_JSON="$(bao_cmd "$ROOT_TOKEN" "bao token create -orphan -no-default-policy -period=$PERIOD -policy=consumer-$g-read -display-name=consumer-$g -format=json")"
-  NEW_TOKEN="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"client_token": *"\([^"]*\)".*/\1/p' | head -1)"
-  ACCESSOR="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"accessor": *"\([^"]*\)".*/\1/p' | head -1)"
+  NEW_TOKEN="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"client_token": *"\([^"]*\)".*/\1/p' | first_line)"
+  ACCESSOR="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"accessor": *"\([^"]*\)".*/\1/p' | first_line)"
   unset NEW_JSON
   if valid_acc "$ACCESSOR"; then PENDING_ACC="$ACCESSOR"; else ACCESSOR=""; fi
   PENDING_TOKEN="$NEW_TOKEN"   # lets the exit trap revoke a token whose accessor could not be parsed
@@ -187,7 +190,7 @@ for g in $GROUPS_TO_DO; do
 
   # The init containers run `bao kv get -field=value <path>`: prove the scoped token works with that exact command. Output is
   # discarded (never printed); a permission error fails, a missing (unseeded) secret is only inconclusive.
-  probe="$(group_paths "$g" | head -1)"; case "$g" in agent-*) probe="matrix/${g#agent-}-password" ;; esac   # an agent probes ITS OWN Matrix path
+  probe="$(group_paths "$g" | first_line)"; case "$g" in agent-*) probe="matrix/${g#agent-}-password" ;; esac   # an agent probes ITS OWN Matrix path
   err="$(printf '%s\n' "$NEW_TOKEN" | bao_as "e=\$(mktemp); bao kv get -field=value $MOUNT/$ORG/$probe >/dev/null 2>\"\$e\"; rc=\$?; tr -d '\\n' < \"\$e\" | cut -c1-200; rm -f \"\$e\"; exit \$rc")" && kvrc=0 || kvrc=$?
   if [[ "$kvrc" -eq 0 ]]; then echo "   ok: 'bao kv get -field=value $MOUNT/$ORG/$probe' works with the scoped token (output discarded)"
   elif grep -qiE 'permission denied|403' <<<"$err"; then abort_g "[$g] 'bao kv get' is denied for a path the policy should allow: $err"

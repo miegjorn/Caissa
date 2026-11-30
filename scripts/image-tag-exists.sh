@@ -18,6 +18,6 @@ elif grep -qiE 'no such manifest|manifest unknown|not found' <<<"$err"; then
   echo "$REF does not exist yet"
   echo "exists=false" >> "$OUT"
 else
-  echo "error: could not tell whether $REF exists: $(printf '%s' "$err" | head -c 200)" >&2
+  echo "error: could not tell whether $REF exists: $(printf '%s' "$err" | cut -c1-200)" >&2
   exit 1
 fi

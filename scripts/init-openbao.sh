@@ -13,6 +13,9 @@
 # (scripts/setup-openbao-consumer-tokens.sh, Caissa#86): the agent pods then never need, and must not hold, the root
 # token. Do not use it before that migration, or Guilhem/agent init containers lose their OpenBao token.
 set -euo pipefail
+# First line of stdin, reading ALL of it. `... | head -1` under `set -o pipefail` can make the PRODUCER die of SIGPIPE (exit 141) when it writes after
+# `head` has exited; the substitution then fails and `set -e` aborts the script silently (Caissa#169). This never closes the pipe early.
+first_line() { local s; s="$(cat)"; printf '%s' "${s%%$'\n'*}"; }
 
 NAMESPACES=(occitan-system agents)
 OB_NS=occitan-system
@@ -35,7 +38,7 @@ if [[ "$NO_AGENTS" -eq 1 ]]; then
   echo "(--no-agents: the root token and unseal key will NOT be copied into the agents namespace)"
 fi
 
-OBPOD=$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)
+OBPOD=$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | first_line)
 [[ -n "$OBPOD" ]] || { echo "error: no openbao pod found in $OB_NS" >&2; exit 1; }
 
 echo "=== reading keys from OpenBao PVC ==="

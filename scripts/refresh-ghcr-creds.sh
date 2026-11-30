@@ -18,6 +18,9 @@
 #   --ob-ns <namespace>  namespace OpenBao runs in (default: occitan-system)
 # bash only: relies on <(...) so secrets reach kubectl as file descriptors, never as arguments.
 set -euo pipefail
+# First line of stdin, reading ALL of it. `... | head -1` under `set -o pipefail` can make the PRODUCER die of SIGPIPE (exit 141) when it writes after
+# `head` has exited; the substitution then fails and `set -e` aborts the script silently (Caissa#169). This never closes the pipe early.
+first_line() { local s; s="$(cat)"; printf '%s' "${s%%$'\n'*}"; }
 
 NAMESPACES=(occitan-system agents)
 OB_NS=occitan-system
@@ -42,7 +45,7 @@ if [[ $FROM_ENV -eq 1 ]]; then
   TOKEN="$GHCR_PAT"
   echo "→ reading GHCR PAT from env (cold-start mode)"
 else
-  OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)"
+  OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | first_line)"
   [[ -n "$OBPOD" ]] || { echo "error: no openbao pod in $OB_NS — use --from-env for cold-start" >&2; exit 1; }
   ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}' | base64 -d)"
   TOKEN="$(printf '%s\n' "$ROOT_TOKEN" | kubectl exec -i -n "$OB_NS" "$OBPOD" -- sh -c \

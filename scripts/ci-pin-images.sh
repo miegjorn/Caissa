@@ -18,6 +18,9 @@
 #   exits 0 without changing anything.
 # - Test hook: PIN_REMOTE (default origin) and PIN_BRANCH (default main) let a test point it at a local bare repository.
 set -euo pipefail
+# First line of stdin, reading ALL of it. `... | head -1` under `set -o pipefail` can make the PRODUCER die of SIGPIPE (exit 141) when it writes after
+# `head` has exited; the substitution then fails and `set -e` aborts the script silently (Caissa#169). This never closes the pipe early.
+first_line() { local s; s="$(cat)"; printf '%s' "${s%%$'\n'*}"; }
 GUILHEM_ONLY=0
 if [[ "${1:-}" == "--guilhem-only" ]]; then GUILHEM_ONLY=1; shift; fi
 FULL="${1:?usage: ci-pin-images.sh [--guilhem-only] <full-caissa-sha> [<fondament-sha>]}"
@@ -57,7 +60,7 @@ apply_pins() {
 # newer Caissa build is in flight or done and brings its own Fondament). Refuse loudly rather than pin an image whose base is no longer deployed.
 stale_base() {
   local cur
-  cur="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: sha-([0-9a-f]{7,40}).*/\1/p' deploy/charts/occitan/values.yaml | head -1)"
+  cur="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: sha-([0-9a-f]{7,40}).*/\1/p' deploy/charts/occitan/values.yaml | first_line)"
   [[ "$cur" == "$SHA" ]] && return 1
   if [[ -z "$cur" ]]; then
     echo "error: stale base check: tickPoller.imageTag is missing or is not a sha-<hex> value in deploy/charts/occitan/values.yaml (renamed key?); not pinning." >&2
@@ -70,7 +73,7 @@ stale_base() {
 # Is the commit currently pinned on main a descendant of ours? (then we are the older build and must not overwrite it)
 newer_pin_exists() {
   local cur
-  cur="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: sha-([0-9a-f]{7,40}).*/\1/p' deploy/charts/occitan/values.yaml | head -1)"
+  cur="$(sed -nE '/^tickPoller:/,/^[a-zA-Z]/ s/^  imageTag: sha-([0-9a-f]{7,40}).*/\1/p' deploy/charts/occitan/values.yaml | first_line)"
   [[ -n "$cur" && "$cur" != "$SHA" ]] || return 1
   git cat-file -e "$cur^{commit}" 2>/dev/null || return 1
   git merge-base --is-ancestor "$FULL" "$cur"
