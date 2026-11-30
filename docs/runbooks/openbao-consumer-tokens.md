@@ -19,7 +19,14 @@ No wildcards, no `_gardian`, no `sys`, no list/delete. Tokens are created with `
 is granted explicitly. By default the 8 component agents share one `agents` token; per-component tokens (below) replace it.
 
 ## What this does NOT do
-- It is not verified against a real OpenBao by CI. Tests use stubs; the script's built-in checks are the real test.
+- CI does not run it against a real OpenBao (the unit tests use stubs), and the first run on the real cluster (Caissa#86) stopped at its first write because
+  `bao token capabilities -accessor` does not exist in OpenBao 2.3.1 (Caissa#183; the script now calls `sys/capabilities-accessor`). **Run
+  `scripts/test-realbao.sh` before any real run of these scripts**: it starts a throwaway dev OpenBao (`openbao/openbao:2.3.1`, local image,
+  `--rm`, 256m, 1 cpu, no network, random root token, nice/ionice) and runs the real scripts end to end through a `kubectl` shim: every group, the
+  11 runbook probes with the created tokens, the rotation (the previous token found, verified as ours and revoked), `seed-secret.sh` and
+  `setup-gardian-token-store.sh`. One harness at a time, never during a rollout. Not covered by it: the Kubernetes parts of `init-openbao.sh`
+  (unseal-key file, Secrets), `refresh-ghcr-creds.sh` (namespaces, `ghcr-creds`) and `setup-openbao-kubernetes-auth.sh` (needs a cluster; it has
+  already run for real). The script's built-in checks stay the last line of defence on the cluster.
 - Gardian's own token is separate (see gardian-token-store.md).
 - Removing the root-token `openbao` Secret from `agents` is a separate, later step (below).
 

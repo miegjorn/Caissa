@@ -111,19 +111,36 @@ bao_argv() { local tok="$1" script="$2"; shift 2; printf '%s\n' "$tok" | kubectl
 # no leading "-": an accessor such as "-self" would be read as an option by `bao token revoke`
 valid_acc() { [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; }
 
-caps_acc() { # <accessor> <path> -> capabilities (evaluated by root, so no token travels anywhere)
+# Capabilities of the token with accessor <acc> on <path>, one per line, evaluated by ROOT so no token travels anywhere. OpenBao 2.3.1's CLI has no
+# `bao token capabilities -accessor` (flag provided but not defined), so this calls the API behind it, sys/capabilities-accessor. The reply is
+#   one path:   {"data": {"capabilities": ["read"], "<path>": ["read"]}}
+#   many paths: {"data": {"<path>": [...], "<path2>": [...]}}   (no "capabilities" key)
+# so the PATH's own key is read first and "capabilities" is only a fallback for the single-path shape. FAIL CLOSED: any error, an unparsable or
+# missing answer gives an EMPTY output, which every caller treats as a failed check, never as a pass.
+caps_acc() { # <accessor> <path>
   valid_acc "$1" || return 0
-  bao_argv "$ROOT_TOKEN" 'bao token capabilities -accessor "$1" "$2" 2>/dev/null' "$1" "$2" || true
+  local out flat rest
+  out="$(bao_argv "$ROOT_TOKEN" 'bao write -format=json sys/capabilities-accessor accessor="$1" paths="$2" 2>/dev/null' "$1" "$2")" || return 0
+  flat="$(printf '%s' "$out" | tr -d ' \n\t')"
+  rest="${flat#*\"data\":\{}"; [[ "$rest" != "$flat" ]] || return 0
+  caps_of_key "$2" "$rest" || caps_of_key capabilities "$rest" || true
+}
+caps_of_key() { # <key> <flattened data object text> -> the array under that key, one element per line; status 1 if the key is absent
+  local k="$1" t="$2" r
+  r="${t#*\"$k\":\[}"; [[ "$r" != "$t" ]] || return 1
+  r="${r%%\]*}"; r="${r//\"/}"; r="${r//,/$'\n'}"
+  printf '%s\n' "$r"
 }
 revoke_acc() { valid_acc "$1" || return 1; bao_argv "$ROOT_TOKEN" 'bao token revoke -accessor "$1" >/dev/null 2>&1' "$1"; }
 # Revoke the PREVIOUS token recorded in the Secret only if it is a well-formed accessor of a token that is really ours
 # (display name consumer-<group>): a tampered Secret must not make this script revoke someone else's token (e.g. Gardian's).
 revoke_previous() { # <accessor> <group> -> 0 revoked, 1 failed/skipped (message on stderr)
-  local acc="$1" g="$2" dn pols out rc
+  local acc="$1" g="$2" dn pols out rc flat
   valid_acc "$acc" || { echo "   warning: the accessor stored in openbao-token-$g is malformed; ignoring it (nothing revoked)" >&2; return 1; }
   # Only an explicit "no such accessor" answer means the token is gone; any other lookup failure (permission, network, pod
   # restarting) says nothing about it and must not be reported as "already gone".
-  out="$(bao_argv "$ROOT_TOKEN" 'bao token lookup -accessor -field=display_name "$1" 2>&1' "$acc")" && rc=0 || rc=$?
+  # `bao token lookup` has no -field flag in OpenBao 2.3.1 ("flag provided but not defined: -field"), so ask for JSON and read the two fields from it.
+  out="$(bao_argv "$ROOT_TOKEN" 'bao token lookup -accessor -format=json "$1" 2>&1' "$acc")" && rc=0 || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     if grep -qiE 'invalid accessor|accessor not found|no such accessor' <<<"$out"; then
       echo "   note: the previous token is already gone (OpenBao does not know that accessor); nothing to revoke" >&2
@@ -132,10 +149,11 @@ revoke_previous() { # <accessor> <group> -> 0 revoked, 1 failed/skipped (message
     fi
     return 1
   fi
-  dn="$out"
-  pols="$(bao_argv "$ROOT_TOKEN" 'bao token lookup -accessor -field=policies "$1" 2>/dev/null' "$acc" || true)"
+  flat="$(printf '%s' "$out" | tr -d ' \n\t')"
+  dn="$(printf '%s' "$flat" | sed -n 's/.*"display_name":"\([^"]*\)".*/\1/p' | first_line)"
+  pols="$(printf '%s' "$flat" | sed -n 's/.*"policies":\(\[[^]]*\]\).*/\1/p' | first_line)"
   # ours = display name AND policies are exactly this group's read policy (the display name alone is only a label)
-  if [[ "$dn" == "token-consumer-$g" && "$pols" == "[consumer-$g-read]" ]]; then
+  if [[ "$dn" == "token-consumer-$g" && "$pols" == "[\"consumer-$g-read\"]" ]]; then
     revoke_acc "$acc" || { echo "   warning: revoking the previous token failed" >&2; return 1; }
   else
     echo "   warning: the accessor stored in openbao-token-$g belongs to a token that is not ours (display name '$dn', policies '$pols'); NOT revoking it" >&2; return 1

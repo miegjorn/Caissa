@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline test of scripts/setup-openbao-consumer-tokens.sh. The stub `bao` is a small evaluator: it records each policy
-# written, ties tokens to the policy they were created with, and answers `token capabilities` / `kv get` from the policy's
+# written, ties tokens to the policy they were created with, and answers `sys/capabilities-accessor` (the real shapes) / `kv get` from the policy's
 # EXACT paths, so the test exercises the GENERATED policies, not just the commands. Proves plumbing and policy text, not
 # OpenBao's enforcement.
 set -euo pipefail
@@ -38,19 +38,35 @@ allowed() { # <token> <path> -> 0 if the token's policy lists that exact path wi
 case "$1 $2" in
   "policy write") printf '%s' "$in" > "$T/pol/$3" ;;
   "token create") n="$(( $(ls "$T/tok" | wc -l) + 1 ))"; t="s.NEW-$n"; echo "$*" > "$T/tok/$t"; printf '{"auth": {"client_token": "%s", "accessor": "ACC-%s"}}\n' "$t" "$n" ;;
-  "token capabilities") # as root, by accessor (the real script never passes a token in argv)
-      [ "$3" = "-accessor" ] || { echo "capabilities without -accessor: a token would be in argv" >&2; exit 98; }
+  # OpenBao 2.3.1's CLI has NO `token capabilities -accessor` (Caissa#183): the stub answers exactly as the real binary does
+  "token capabilities") echo "flag provided but not defined: -accessor" >&2; exit 1 ;;
+  "write -format=json") # bao write -format=json sys/capabilities-accessor accessor=<acc> paths=<path>[,<path>...] (the API behind it), as root
+      [ "$3" = "sys/capabilities-accessor" ] || { echo "unexpected write: $*" >&2; exit 96; }
       [ "${BAO_TOKEN:-}" = ROOT-TOKEN-VALUE ] || { echo "capabilities must run as root" >&2; exit 97; }
-      if allowed "$(tokof "$4")" "$5"; then echo read; elif [ "${FAKE_EMPTYCAPS:-0}" = 1 ]; then :; else echo deny; fi ;;
+      acc="${4#accessor=}"; paths="${5#paths=}"
+      [ "${FAKE_EMPTYCAPS:-0}" = 1 ] && { echo '{"request_id":"x","data":{},"warnings":null}'; exit 0; }
+      [ "${FAKE_CAPS_ERROR:-0}" = 1 ] && { echo "Error writing data to sys/capabilities-accessor: Code: 500" >&2; exit 2; }
+      body=""; first=""
+      IFS=',' read -ra ps <<< "$paths"
+      for p in "${ps[@]}"; do
+        if allowed "$(tokof "$acc")" "$p"; then c='"read"'; else c='"deny"'; fi
+        [ -z "$first" ] && first="$c"
+        body="$body${body:+,}\"$p\": [$c]"
+      done
+      # the real shape: a single path ALSO gets a "capabilities" key; several paths get only the per-path keys
+      if [ "${#ps[@]}" -eq 1 ]; then body="\"capabilities\": [$first], $body"; fi
+      printf '{\n  "request_id": "x",\n  "lease_id": "",\n  "data": {\n    %s\n  },\n  "warnings": null\n}\n' "$body" ;;
   "token revoke") [ "$3" = "-self" ] && echo "revoke-self by ${BAO_TOKEN:-}" >> "$T/revoked.txt" || echo "$*" >> "$T/revoked.txt" ;;
-  "token lookup") fld="${3#-field=}"; [ "$3" = "-accessor" ] && { fld="${4#-field=}"; acc="$5"; } || acc="$5"
-      [ -n "${FAKE_LOOKUP_ERR:-}" ] && { echo "$FAKE_LOOKUP_ERR" >&2; exit 2; }
+  # OpenBao 2.3.1: `token lookup` has NO -field flag (Caissa#183); the answer is JSON like the real one (display_name, policies)
+  "token lookup") [ "$3" = "-accessor" ] && [ "$4" = "-format=json" ] || { echo "flag provided but not defined: ${3:-}" >&2; exit 1; }
+      acc="$5"; [ -n "${FAKE_LOOKUP_ERR:-}" ] && { echo "$FAKE_LOOKUP_ERR" >&2; exit 2; }
+      lk() { printf '{\n  "request_id": "x",\n  "data": {\n    "accessor": "%s",\n    "display_name": "%s",\n    "id": "",\n    "orphan": true,\n    "policies": [\n      "%s"\n    ]\n  }\n}\n' "$acc" "$1" "$2"; }
       case "$acc" in
-      ACC-GARDIAN) [ "$fld" = display_name ] && echo "token-gardian" || echo "[gardian-token-store]" ;;
-      ACC-WRONGPOL) [ "$fld" = display_name ] && echo "token-consumer-jobs" || echo "[consumer-agents-read]" ;;
-      ACC-*) n="${acc#ACC-}"; f="$T/tok/s.NEW-$n"; [ -f "$f" ] || { echo "invalid accessor" >&2; exit 2; }
-             if [ "$fld" = display_name ]; then sed -n 's/.*-display-name=\([^ ]*\).*/token-\1/p' "$f"; else echo "[$(sed -n 's/.*-policy=\([^ ]*\).*/\1/p' "$f")]"; fi ;;
-      *) echo "invalid accessor" >&2; exit 2 ;; esac ;;
+      ACC-GARDIAN) lk token-gardian gardian-token-store ;;
+      ACC-WRONGPOL) lk token-consumer-jobs consumer-agents-read ;;
+      ACC-*) n="${acc#ACC-}"; f="$T/tok/s.NEW-$n"; [ -f "$f" ] || { echo "Error looking up token: Code: 400. Errors: * invalid accessor" >&2; exit 2; }
+             lk "$(sed -n 's/.*-display-name=\([^ ]*\).*/token-\1/p' "$f")" "$(sed -n 's/.*-policy=\([^ ]*\).*/\1/p' "$f")" ;;
+      *) echo "Error looking up token: Code: 400. Errors: * invalid accessor" >&2; exit 2 ;; esac ;;
   "kv get")
       p="${*: -1}"; mp="${p%%/*}"; rest="${p#*/}"; if allowed "${BAO_TOKEN:-}" "$mp/data/$rest"; then [ "${FAKE_UNSEEDED:-0}" = 1 ] && { echo "No value found at $p" >&2; exit 2; } || exit 0
       else echo "Error reading $p: Error making API request. Code: 403. Errors: * permission denied" >&2; exit 2; fi ;;
@@ -83,7 +99,7 @@ grep -qE 'bao kv get -field=value secret/occitan/gitlab' "$T/bao.log" && ok "the
 grep -q 'renew-self' "$T/pol/consumer-agents-read" && ok "renew-self is granted explicitly (no default policy)" || bad "no renew-self"
 ls "$T"/secret.accessor.openbao-token-* >/dev/null 2>&1 && grep -q '^ACC-' "$T/secret.accessor.openbao-token-agents" && ok "the accessor is stored in the Secret" || bad "accessor not stored"
 grep -q -- '--server-side' "$T/kubectl.argv" && ! grep -q 'apply -f -' "$T/kubectl.argv" && ok "Secrets are applied server-side (no last-applied annotation)" || bad "client-side apply used"
-c1=$(grep -c 'token capabilities' "$T/bao.log"); [ "$c1" -gt 40 ] && ok "capability checks include sibling-group paths ($c1 checks)" || bad "too few capability checks ($c1)"
+c1=$(grep -c 'sys/capabilities-accessor' "$T/bao.log"); [ "$c1" -gt 40 ] && ok "capability checks include sibling-group paths ($c1 checks)" || bad "too few capability checks ($c1)"
 grep -E 's\.NEW-' "$T/out" && bad "a token was printed in the script output" || ok "no token in the script output"
 
 reset; scripts/setup-openbao-consumer-tokens.sh --only jobs >/dev/null 2>&1; first=$(cat "$T/secret.accessor.openbao-token-jobs")
@@ -143,9 +159,9 @@ grep -q 'kv get -field=value secret/occitan/matrix/nervi-password' "$T/bao.log" 
 # the sibling denial must really run for agent groups: the bao log shows capability checks of agent-nervi's accessor on other components' paths
 nervi_acc="$(grep -o 'ACC-[0-9]*' "$T/secret.accessor.openbao-token-agent-nervi")"
 for other in farga gardian guilhem; do
-  grep -q "token capabilities -accessor $nervi_acc secret/data/occitan/matrix/$other-password" "$T/bao.log" && ok "agent-nervi was checked (as root) against $other's password path" || bad "no sibling denial check for $other"
+  grep -q "write -format=json sys/capabilities-accessor accessor=$nervi_acc paths=secret/data/occitan/matrix/$other-password" "$T/bao.log" && ok "agent-nervi was checked (as root) against $other's password path" || bad "no sibling denial check for $other"
 done
-grep -q "token capabilities -accessor $nervi_acc secret/data/occitan/synapse-admin-token" "$T/bao.log" && ok "agent-nervi was checked against the Synapse admin token" || bad "no synapse-admin-token denial check"
+grep -q "write -format=json sys/capabilities-accessor accessor=$nervi_acc paths=secret/data/occitan/synapse-admin-token" "$T/bao.log" && ok "agent-nervi was checked against the Synapse admin token" || bad "no synapse-admin-token denial check"
 # a tampered accessor for a per-component Secret is handled like the others
 reset; scripts/setup-openbao-consumer-tokens.sh --only agent-nervi >/dev/null 2>&1
 printf '%s' "ACC-1; touch $T/PWNED2" > "$T/secret.accessor.openbao-token-agent-nervi"
@@ -161,6 +177,32 @@ reset; FAKE_WIDE=1 scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1 && rc
 
 reset; FAKE_EMPTYCAPS=1 scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1 && rc=0 || rc=$?
 { [ "$rc" -ne 0 ] && grep -q "no capabilities answer" "$T/out" && [ ! -s "$T/applied.txt" ]; } && ok "an empty capabilities answer fails the check (not a pass)" || bad "empty caps accepted (rc=$rc)"
+reset; FAKE_CAPS_ERROR=1 scripts/setup-openbao-consumer-tokens.sh >"$T/out" 2>&1 && rc=0 || rc=$?
+{ [ "$rc" -ne 0 ] && [ ! -s "$T/applied.txt" ]; } && ok "an API error from the capabilities call fails closed (nothing applied)" || bad "capabilities API error accepted (rc=$rc)"
+# the parser on the REAL response shapes, captured from OpenBao 2.3.1 (Caissa#183): one path gets BOTH "capabilities" and the path key, several paths only the path keys
+eval "$(sed -n '/^caps_of_key() {/,/^}/p' scripts/setup-openbao-consumer-tokens.sh)"
+parse() { local flat rest; flat="$(printf '%s' "$1" | tr -d ' \n\t')"; rest="${flat#*\"data\":\{}"; [ "$rest" != "$flat" ] || return 0; caps_of_key "$2" "$rest" || caps_of_key capabilities "$rest" || true; }
+one='{"request_id":"r","lease_id":"","lease_duration":0,"renewable":false,"data":{"capabilities":["read"],"secret/data/occitan/gitlab":["read"]},"warnings":null}'
+many='{
+  "request_id": "r",
+  "data": {
+    "secret/data/occitan/gitlab": [
+      "read"
+    ],
+    "secret/data/occitan/other": [
+      "deny"
+    ]
+  },
+  "warnings": null
+}'
+deny1='{"data":{"capabilities":["deny"],"sys/policy":["deny"]}}'
+multi='{"data":{"secret/data/x":["read","update"],"secret/data/y":["deny"]}}'
+[ "$(parse "$one" secret/data/occitan/gitlab)" = read ] && ok "capabilities parser: the single-path shape (path key and capabilities key)" || bad "single-path parse: $(parse "$one" secret/data/occitan/gitlab)"
+[ "$(parse "$many" secret/data/occitan/gitlab)" = read ] && [ "$(parse "$many" secret/data/occitan/other)" = deny ] && ok "capabilities parser: the multi-path shape, each path its own answer" || bad "multi-path parse"
+[ "$(parse "$deny1" sys/policy)" = deny ] && ok "capabilities parser: deny" || bad "deny parse"
+[ "$(parse "$multi" secret/data/x | tr '\n' ,)" = "read,update," ] && ok "capabilities parser: several capabilities on one path" || bad "multi capabilities: $(parse "$multi" secret/data/x)"
+[ -z "$(parse '{"data":{}}' secret/data/x)" ] && [ -z "$(parse 'not json' secret/data/x)" ] && [ -z "$(parse '' secret/data/x)" ] && [ -z "$(parse "$many" secret/data/missing)" ] \
+  && ok "capabilities parser: an empty, unparsable or missing answer gives NO output (fail closed)" || bad "parser accepted a bad answer"
 for bad_arg in "--mount a;b" "--org x\$(y)" "--period 1h|2" "--components a/b"; do
   scripts/setup-openbao-consumer-tokens.sh --dry-run $bad_arg >/dev/null 2>&1 && bad "unsafe value accepted: $bad_arg" || ok "unsafe value refused: $bad_arg"
 done
