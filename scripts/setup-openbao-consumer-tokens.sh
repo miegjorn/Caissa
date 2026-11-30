@@ -188,7 +188,7 @@ for g in $GROUPS_TO_DO; do
   # The init containers run `bao kv get -field=value <path>`: prove the scoped token works with that exact command. Output is
   # discarded (never printed); a permission error fails, a missing (unseeded) secret is only inconclusive.
   probe="$(group_paths "$g" | head -1)"; case "$g" in agent-*) probe="matrix/${g#agent-}-password" ;; esac   # an agent probes ITS OWN Matrix path
-  err="$(printf '%s\n' "$NEW_TOKEN" | bao_as "bao kv get -field=value $MOUNT/$ORG/$probe >/dev/null 2>/tmp/kvget.err; rc=\$?; cat /tmp/kvget.err | tr -d '\\n' | cut -c1-200; rm -f /tmp/kvget.err; exit \$rc")" && kvrc=0 || kvrc=$?
+  err="$(printf '%s\n' "$NEW_TOKEN" | bao_as "e=\$(mktemp); bao kv get -field=value $MOUNT/$ORG/$probe >/dev/null 2>\"\$e\"; rc=\$?; tr -d '\\n' < \"\$e\" | cut -c1-200; rm -f \"\$e\"; exit \$rc")" && kvrc=0 || kvrc=$?
   if [[ "$kvrc" -eq 0 ]]; then echo "   ok: 'bao kv get -field=value $MOUNT/$ORG/$probe' works with the scoped token (output discarded)"
   elif grep -qiE 'permission denied|403' <<<"$err"; then abort_g "[$g] 'bao kv get' is denied for a path the policy should allow: $err"
   else echo "   inconclusive: $MOUNT/$ORG/$probe is not seeded yet, so 'bao kv get' could not be proven (the capabilities check above did pass)"; fi

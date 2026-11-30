@@ -14,7 +14,9 @@ echo "kubectl $*" >> "$T/kubectl.argv"
 case "$*" in
   "get pod "*"-o name") echo pod/openbao-0 ;;
   "get secret openbao "*) printf '%s' "$(printf 'ROOT-TOKEN-VALUE' | base64)" ;;
-  "exec -i -n "*) while [ "$1" != "--" ]; do shift; done; shift; exec "$@" ;;
+  # Drain stdin completely BEFORE running the command, then feed it from a file: a command that exits without reading its whole stdin would
+  # otherwise give the writer (`printf ... | kubectl exec -i`) a SIGPIPE and, under pipefail, a spurious exit 141 (flaky under load, Caissa#169).
+  "exec -i -n "*) in="$(mktemp "$T/stdin.XXXXXX")"; cat > "$in"; while [ "$1" != "--" ]; do shift; done; shift; exec "$@" < "$in" ;;
   "get secret openbao-token-"*) n="$3"; [ -s "$T/secret.accessor.$n" ] && printf '%s' "$(cat "$T/secret.accessor.$n")" | base64 | tr -d '\n' || exit 1 ;;
   "create secret generic "*) name="$4"; ns="$6"
       for a in "$@"; do case "$a" in --from-file=token=*) cat "${a#--from-file=token=}" > "$T/secret.$name" ;; --from-file=accessor=*) cat "${a#--from-file=accessor=}" > "$T/secret.accessor.$name" ;; esac; done
