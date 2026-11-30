@@ -123,3 +123,6 @@ pod, with the root token). If the renewal job has been failing and the token lap
   script if you change them.
 - When the flag is on, Gardian's `fetch-admin-secrets` initContainer (`docs/runbooks/gardian-admin-secrets.md`) also
   uses the scoped token; the gardian admin secrets live under `secret/occitan/`, which `gardian-read` covers.
+
+## Verified on this cluster
+The first real run (Occitan merged `gardian.tokenStore.enabled`, `427ff5b`) passed with **no changes needed to `scripts/setup-gardian-token-store.sh`**: one Gardian pod 1/1 with no restarts and the OpenBao store in its log; a token issued, Gardian restarted, the same token still resolved (200); `DELETE /tokens/<id>` returned 204 and the token then returned 401; `renew-now` completed with the policies intact; `mint-now` completed with `farga-write-token` unchanged; Secret `gardian-bao-token` present, and the scoped token is an orphan with period 768h and policies `default`, `gardian-read`, `gardian-token-store`. The "not verified against a real OpenBao" caveat above no longer applies to this script. The rest of the cluster still holds the root token (Caissa#86).
