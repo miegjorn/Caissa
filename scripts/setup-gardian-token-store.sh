@@ -25,6 +25,9 @@
 #   --restart   restart deploy/gardian afterwards (it reads the Secret at start)
 # Runbook: docs/runbooks/gardian-token-store.md
 set -euo pipefail
+# First line of stdin, reading ALL of it. `... | head -1` under `set -o pipefail` can make the PRODUCER die of SIGPIPE (exit 141) when it writes after
+# `head` has exited; the substitution then fails and `set -e` aborts the script silently (Caissa#169). This never closes the pipe early.
+first_line() { local s; s="$(cat)"; printf '%s' "${s%%$'\n'*}"; }
 
 MOUNT=secret; ORG=occitan; PREFIX=_gardian/tokens; PERIOD=768h; OB_NS=occitan-system
 DRY=0; RESTART=0; POLICIES_ONLY=0
@@ -65,7 +68,7 @@ if [[ "$DRY" -eq 1 ]]; then
   exit 0
 fi
 
-OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)"
+OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | first_line)"
 [[ -n "$OBPOD" ]] || { echo "error: no openbao pod found in namespace $OB_NS" >&2; exit 1; }
 ROOT_TOKEN="$(kubectl get secret openbao -n "$OB_NS" -o jsonpath='{.data.token}' | base64 -d)"
 [[ -n "$ROOT_TOKEN" ]] || { echo "error: could not read the root token from secret/$OB_NS/openbao" >&2; exit 1; }
@@ -88,8 +91,8 @@ fi
 echo "== creating the scoped token (orphan, periodic $PERIOD)"
 NEW_JSON="$(printf '%s\n' "$ROOT_TOKEN" | bao_as \
   "bao token create -orphan -period=$PERIOD -policy=gardian-token-store -policy=gardian-read -display-name=gardian -format=json")"
-NEW_TOKEN="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"client_token": *"\([^"]*\)".*/\1/p' | head -1)"
-ACCESSOR="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"accessor": *"\([^"]*\)".*/\1/p' | head -1)"
+NEW_TOKEN="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"client_token": *"\([^"]*\)".*/\1/p' | first_line)"
+ACCESSOR="$(printf '%s' "$NEW_JSON" | sed -n 's/.*"accessor": *"\([^"]*\)".*/\1/p' | first_line)"
 unset NEW_JSON
 [[ -n "$NEW_TOKEN" ]] || { echo "error: could not parse the new token" >&2; exit 1; }
 

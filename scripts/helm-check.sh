@@ -501,6 +501,23 @@ helm template ci deploy/charts/occitan --set farga.sweep.enabled=true --set farg
 helm template ci deploy/charts/occitan --set farga.sweep.prMode=open --set farga.sweep.dailyTokenBudget=0 >/dev/null 2>&1 && echo "ok: invalid sweep values are not evaluated while the flag is off" || { echo "FAIL: invalid sweep values break the default (flag off) render" >&2; sw_fail=1; }
 [ "$sw_fail" -eq 0 ] || fail=1
 
+step "no early-exit pipe consumers under pipefail in the scripts that touch the cluster (Caissa#169)"
+ep_fail=0
+# Mechanism, deterministic: a producer that writes more than the pipe buffer, and `| head -1` under pipefail, exits 141 (SIGPIPE); first_line does not.
+# (The status is read explicitly: errexit is ignored inside a subshell that is the left side of `||`.)
+ep_big() { seq 1 200000; }
+ep_rc=0; ( set -o pipefail; x="$(ep_big | head -1)"; st=$?; exit $st ) >/dev/null 2>&1 || ep_rc=$?
+[ "$ep_rc" -ne 0 ] && echo "ok: (demo) '| head -1' under pipefail fails with a large producer (status $ep_rc), which is how a script can abort silently" || { echo "FAIL: the SIGPIPE demo did not fail; the premise of this check is wrong on this shell" >&2; ep_fail=1; }
+eval "$(grep -h '^first_line()' scripts/setup-openbao-consumer-tokens.sh)"
+ep_rc=0; ( set -o pipefail; x="$(ep_big | first_line)"; st=$?; [ "$x" = 1 ] && exit $st; exit 99 ) >/dev/null 2>&1 || ep_rc=$?
+[ "$ep_rc" -eq 0 ] && echo "ok: first_line reads all its input, takes the first line and never fails the pipeline" || { echo "FAIL: first_line failed the same pipeline (status $ep_rc)" >&2; ep_fail=1; }
+for f in scripts/setup-*.sh scripts/seed-secret.sh scripts/init-openbao.sh scripts/refresh-ghcr-creds.sh scripts/ci-pin-images.sh scripts/guilhem-tag.sh scripts/guilhem-dispatch-base.sh scripts/image-tag-exists.sh scripts/pin-caissa-image.sh; do
+  [ -f "$f" ] || continue
+  hits="$(grep -nE '\| *head( |$|\))' "$f" | grep -vE '^[0-9]+: *#|\|\| *true *$' || true)"
+  [ -z "$hits" ] && echo "ok: $f has no '| head' pipe consumer" || { echo "FAIL: $f pipes into head under pipefail (use first_line or cut):" >&2; echo "$hits" >&2; ep_fail=1; }
+done
+[ "$ep_fail" -eq 0 ] || fail=1
+
 step "Charradissa default agent route is blank (Caissa#157)"
 cd_cm="$(helm template ci deploy/charts/occitan | awk 'BEGIN{RS="\n---\n"} /kind: ConfigMap/ && /name: charradissa-config/ {print}')"
 grep -qE '^    \[agents\]$' <<<"$cd_cm" && [ "$(awk '/^    \[agents\]$/{f=1;next} f&&/^    default = /{print;exit}' <<<"$cd_cm")" = '    default = ""' ] \

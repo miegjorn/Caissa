@@ -28,6 +28,9 @@
 #   --replace                     with --field: replace the whole secret with just that field (kv put), explicitly
 #   --ns <namespace>              namespace OpenBao runs in (default: occitan-system)
 set -euo pipefail
+# First line of stdin, reading ALL of it. `... | head -1` under `set -o pipefail` can make the PRODUCER die of SIGPIPE (exit 141) when it writes after
+# `head` has exited; the substitution then fails and `set -e` aborts the script silently (Caissa#169). This never closes the pipe early.
+first_line() { local s; s="$(cat)"; printf '%s' "${s%%$'\n'*}"; }
 
 MOUNT=secret
 FIELD=value
@@ -75,7 +78,7 @@ fi
 VALUE="$(cat)"
 [[ -n "$VALUE" ]] || { echo "error: empty value on stdin" >&2; exit 1; }
 
-OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | head -1)"
+OBPOD="$(kubectl get pod -n "$OB_NS" -l app.kubernetes.io/name=openbao -o name | first_line)"
 [[ -n "$OBPOD" ]] || { echo "error: no openbao pod found in namespace $OB_NS" >&2; exit 1; }
 
 # Resolve the root token: prefer the k8s secret (file-storage mode), fall back to
